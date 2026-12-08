@@ -1,6 +1,6 @@
 # MonPress · WordPress on Cloudflare
 
-![MonPress runs WordPress on Cloudflare Workers and Durable Objects](docs/assets/monpress-cover.png)
+[![MonPress on Cloudflare Workers. WordPress core runs on PHP WebAssembly in a Durable Object per site.](docs/assets/monpress-cover.png)](https://monpress.org/)
 
 [![Test MonPress](https://github.com/saadkamal/monpress/actions/workflows/test.yml/badge.svg)](https://github.com/saadkamal/monpress/actions/workflows/test.yml)
 [![License: GPL v2 or later](https://img.shields.io/badge/license-GPL--2.0--or--later-36554a)](LICENSE)
