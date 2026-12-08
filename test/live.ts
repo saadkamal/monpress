@@ -14,6 +14,7 @@ import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { signToken } from '../src/tokens.ts'
 import { PHP_RELEASE } from '../src/php-release.ts'
+import { testUpdateScreen } from './admin-updates.ts'
 
 const PORT = Number(process.env.MONPRESS_TEST_PORT || 8791)
 const BASE = `http://localhost:${PORT}`
@@ -30,7 +31,7 @@ function check(name: string, ok: boolean, detail = '') {
 async function start(vars: Record<string, string> = {}): Promise<ChildProcess> {
   // Cloudflare's clock stands still while code runs: the site is checked under it (src/cloudflare-clock.ts).
   const args = ['wrangler', 'dev', '--config', 'wrangler.jsonc', '--local', '--port', String(PORT), '--persist-to', state]
-  const bindings = { MONPRESS_CLOUDFLARE_CLOCK: '1', SITE_ID: SITE, SITE_SECRET: SECRET, VISIBILITY: 'public', ...vars }
+  const bindings = { MONPRESS_CLOUDFLARE_CLOCK: '1', MONPRESS_UPDATE_CHECKS: 'off', SITE_ID: SITE, SITE_SECRET: SECRET, VISIBILITY: 'public', ...vars }
   for (const [name, value] of Object.entries(bindings)) args.push('--var', `${name}:${value}`)
   const child = spawn('npx', args, { stdio: ['ignore', 'pipe', 'pipe'], detached: true })
   let log = ''
@@ -60,6 +61,19 @@ async function ops(body: Record<string, unknown>) {
 
 function title(html: string): string {
   return html.match(/<title>([^<]*)<\/title>/)?.[1] ?? ''
+}
+
+async function login(user?: string) {
+  const token = await signToken(SECRET, { p: 'login', s: SITE, u: user, exp: Math.floor(Date.now() / 1000) + 120 })
+  const jar: string[] = []
+  let location: string | null = `/_monpress/login?token=${encodeURIComponent(token)}`
+  for (let hop = 0; hop < 6 && location; hop++) {
+    const response: Response = await fetch(new URL(location, BASE), { redirect: 'manual', headers: { cookie: jar.join('; ') } })
+    for (const line of response.headers.getSetCookie()) jar.push(line.split(';')[0]!)
+    location = response.headers.get('location')
+    if (!location) return { response, headers: { cookie: jar.join('; ') } }
+  }
+  throw new Error('Signed wp-admin login did not reach a page')
 }
 
 async function main() {
@@ -117,19 +131,10 @@ async function main() {
       check('the upload is still there after the restart, served from storage', file.status === 200 && file.headers.get('x-monpress-static') === 'upload' && (await file.text()) === 'uploaded bytes', `${file.status} ${file.headers.get('x-monpress-static')}`)
     }
 
-    const loginToken = await signToken(SECRET, { p: 'login', s: SITE, exp: Math.floor(Date.now() / 1000) + 120 })
-    const jar: string[] = []
-    let response = await fetch(`${BASE}/_monpress/login?token=${encodeURIComponent(loginToken)}`, { redirect: 'manual' })
-    for (const line of response.headers.getSetCookie()) jar.push(line.split(';')[0]!)
-    let location = response.headers.get('location') ?? ''
-    for (let hop = 0; hop < 5 && location; hop++) {
-      response = await fetch(new URL(location, BASE), { redirect: 'manual', headers: { cookie: jar.join('; ') } })
-      for (const line of response.headers.getSetCookie()) jar.push(line.split(';')[0]!)
-      location = response.headers.get('location') ?? ''
-    }
+    const { response, headers } = await login()
     const dashboard = await response.text()
     check('a signed login link opens wp-admin', response.status === 200 && title(dashboard).startsWith('Dashboard'), `${response.status}, "${title(dashboard)}"`)
-    const admin = { headers: { cookie: jar.join('; ') } }
+    const admin = { headers }
     for (const page of ['/wp-admin/post-new.php', '/wp-admin/edit.php', '/wp-admin/upload.php', '/wp-admin/plugins.php', '/wp-admin/themes.php', '/wp-admin/options-general.php', '/wp-admin/site-health.php']) {
       const started = Date.now()
       const response = await fetch(`${BASE}${page}`, admin)
@@ -201,6 +206,10 @@ async function main() {
     check('"Coming soon" tells a page it is framed in that the site is private', framed.includes("postMessage({ monpress: 'private' }"))
     const forgedLink = await fetch(`${BASE}/?monpress_preview=${encodeURIComponent(await signToken('another-secret', { p: 'preview', s: SITE, exp: Math.floor(Date.now() / 1000) + 120 }))}`, { redirect: 'manual' })
     check('a forged preview link sets no cookie', forgedLink.status === 302 && !forgedLink.headers.getSetCookie().some((line) => line.startsWith('monpress_preview=')), String(forgedLink.status))
+    await testUpdateScreen(BASE, ops, login, async (mode) => {
+      await stop(server)
+      server = await start({ MONPRESS_UPDATE_CHECKS: mode })
+    })
   } finally {
     await stop(server)
   }

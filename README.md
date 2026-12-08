@@ -44,12 +44,12 @@ Leave that terminal running. In a second terminal in the same directory, run `np
 | --- | --- |
 | Posts, pages, blocks, media and wp-admin | Real WordPress core handles requests. Signed owner links open the standard dashboard. |
 | Existing themes and plugins | Twenty Twenty-Five ships by default. Operators provision theme and plugin files through the catalog or site-code API. Compatibility depends on each extension's requirements. |
-| WordPress updates | Build a catalog for a chosen official release, test it and deploy. Core and plugin files are operator-managed. Dashboard installs and automatic file updates are disabled. |
+| WordPress and PHP updates | Open **Dashboard → MonPress Updates** to compare running and tested versions. Affected administrators see a dismissible security notice. Operators deploy WordPress through the catalog and PHP through the Worker. |
 | Scheduled events and email | Durable Object alarms run WP-Cron. Connect a mail service for wp_mail. |
 | Portability | Export a MySQL dump and wp-content, then restore to a conventional WordPress host. |
 | Other platforms | Cloudflare Workers and Durable Objects are the supported hosting target. Wrangler supports local development. Other edge providers would need a runtime adapter. |
 
-**[Deploy and update a site](docs/self-hosting.md)** · **[Read the architecture and control-plane API](docs/architecture.md)**
+**[Apply a PHP security update](docs/self-hosting.md#get-notified-and-apply-a-monpress-php-security-update)** · **[Deploy and update a site](docs/self-hosting.md)** · **[Read the architecture and control-plane API](docs/architecture.md)**
 
 ## Contribute
 

@@ -8,7 +8,8 @@
 set -euo pipefail
 zip="$1"
 address="$2"
-version="${WORDPRESS_VERSION:-7.1.5}"
+feed="$(dirname "$0")/../updates/stable.json"
+version="${WORDPRESS_VERSION:-$(node -p 'JSON.parse(require("node:fs").readFileSync(process.argv[1], "utf8")).wordpress' "$feed")}"
 host="${MYSQL_HOST:-127.0.0.1}" port="${MYSQL_PORT:-3306}" user="${MYSQL_USER:-root}" pass="${MYSQL_PASSWORD:-root}" db="${MYSQL_DATABASE:-wordpress}"
 php -m | grep -qi '^mysqli$' || { echo "php has no mysqli extension"; exit 1; }
 work="$(mktemp -d)"
