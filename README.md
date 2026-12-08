@@ -5,11 +5,19 @@
 [![Test MonPress](https://github.com/saadkamal/monpress/actions/workflows/test.yml/badge.svg)](https://github.com/saadkamal/monpress/actions/workflows/test.yml)
 [![License: GPL v2 or later](https://img.shields.io/badge/license-GPL--2.0--or--later-36554a)](LICENSE)
 
-**Run real WordPress on Cloudflare Workers and Durable Objects.** MonPress runs the official, unmodified WordPress core with PHP compiled to WebAssembly. Open wp-admin, edit a page, publish posts and upload media. A Durable Object keeps each site's SQLite database and files across requests and restarts.
+**Run real WordPress on [Cloudflare Workers](https://developers.cloudflare.com/workers/) and [Durable Objects](https://developers.cloudflare.com/durable-objects/).** MonPress runs the official, unmodified WordPress core with PHP compiled to WebAssembly. Open wp-admin, edit a page, publish posts and upload media. A Durable Object keeps each site's SQLite database and files across requests and restarts.
 
 Created by [Saad Kamal](https://github.com/saadkamal).
 
 **[Try it on MonstarX](https://monstarx.com/projects)** · **[Self-host on Cloudflare](docs/self-hosting.md)** · **[Contribute](CONTRIBUTING.md)**
+
+## Deploy with a coding agent
+
+Give your terminal-capable agent this prompt to deploy a private WordPress site in your own Cloudflare account:
+
+> Deploy MonPress from https://github.com/saadkamal/monpress to my Cloudflare account using https://monpress.org/guides/cloudflare/. Confirm the account and new Worker name, keep the site private, verify anonymous access returns 403, and show me how to open wp-admin securely.
+
+For a laptop trial, follow [Run locally](#run-locally). Browse the [MonPress docs](https://monpress.org/docs/), [FAQ](https://monpress.org/docs/faq/), [agent index](https://monpress.org/llms.txt), or [full manual](https://monpress.org/llms-full.txt).
 
 ## Try the hosted version
 
@@ -48,6 +56,8 @@ Leave that terminal running. In a second terminal in the same directory, run `np
 Try a theme, improve a guide or send a focused patch. The contributor guide covers local setup, test selection and how to report theme or plugin compatibility. If MonPress helps you run WordPress, a GitHub star helps other developers discover it. [Contribution guide](CONTRIBUTING.md) · [Open issues](https://github.com/saadkamal/monpress/issues) · [Security reporting](SECURITY.md)
 
 ## Credits
+
+Cloudflare provides the compute, storage and scheduling that make this WordPress runtime possible. [Workers](https://developers.cloudflare.com/workers/) receives requests, [Durable Objects](https://developers.cloudflare.com/durable-objects/) persist each site, and [alarms](https://developers.cloudflare.com/durable-objects/api/alarms/) wake WordPress for scheduled tasks. The reference catalog uses [Workers Static Assets](https://developers.cloudflare.com/workers/static-assets/). MonstarX operates its managed version with [Workers for Platforms](https://developers.cloudflare.com/cloudflare-for-platforms/workers-for-platforms/) and an [R2](https://developers.cloudflare.com/r2/) code catalog.
 
 MonPress builds on WordPress, WordPress Playground (the PHP WebAssembly build, its boot and the SQLite integration),
 and ideas documented by Pagefeather and HostlessWP. No code from those two projects is used.
