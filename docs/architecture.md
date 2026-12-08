@@ -55,6 +55,20 @@ Not supported yet: installing plugins or themes from wp-admin (they come from th
 sockets (`fsockopen`, `curl_*` to other hosts), a request to the site's own pages that waits for the answer (a
 non-blocking one, such as WP-Cron's spawn, runs right after), and more than one PHP request at a time per site.
 
+### Outbound WordPress HTTP requests
+
+MonPress checks the site’s `WP_HTTP_BLOCK_EXTERNAL` and `WP_ACCESSIBLE_HOSTS` settings before each request,
+including redirects and nonblocking calls. The safe WordPress HTTP functions also apply the site’s safe-port
+and external-host filters. Each redirect is checked before the Worker follows it. A change of origin drops
+cookies, authorization and other custom headers.
+
+PHP-WASM gives hostnames synthetic addresses. For safe requests to external names, MonPress asks Cloudflare’s
+public DNS-over-HTTPS resolver for A and AAAA records. Only the hostname is sent to the resolver. If the lookup
+fails, the request fails closed. WordPress host exceptions can explicitly permit nonpublic addresses.
+The Worker’s `fetch()` resolves the hostname again when it connects. A DNS check cannot pin that connection
+to the addresses returned earlier. Operators who require network isolation must also enforce destination
+restrictions at egress, including on self-hosted development networks.
+
 ## The control-plane API
 
 Everything a control panel does goes through `POST /_monpress/ops` with `Authorization: Bearer <ops token>`, a token
@@ -68,8 +82,10 @@ signed with the site's secret (`src/tokens.ts`):
 | `code.put`, `code.delete`, `code.list` | The site's own theme and plugin files (`themes/<slug>/…`, `plugins/<slug>/…`) |
 | `manifest.set` | The catalog components the site runs (core, themes, plugins); takes effect on the next request |
 
-`GET /_monpress/login?token=<login token>` signs the owner into wp-admin and sets the preview cookie that lets them see
-a site that is not public yet.
+`GET /_monpress/login?token=<login token>` signs in the WordPress account named in the token's `u` claim, with that
+account's existing role. An owner link omits `u` and opens wp-admin as the site's first administrator. On success,
+the browser also receives the preview cookie for a private site. An invalid or unknown login receives HTTP 403
+without a WordPress session or preview cookie.
 
 `GET /_monpress/preview/<preview token>/<page>` is a preview link: it sets that cookie and continues to `/<page>`, so a
 control panel can add the page to show to the link's end (`/_monpress/preview/<token>` + `/about/`). The older
