@@ -20,6 +20,7 @@ import { signToken, verifyToken, wordpressSalts } from './tokens.ts'
 import { previewCookie } from './cookies.ts'
 import { defaultAdminEmail, projectCodePath } from './paths.ts'
 import { mailPayload } from './mail.ts'
+import { httpTarget, resolveHttpHost } from './http-target.ts'
 import { outboundBody } from './outbound-body.ts'
 import httpPlugin from './mu-plugins/monpress-http.php'
 import platformPlugin from './mu-plugins/monpress-platform.php'
@@ -80,6 +81,7 @@ interface Catalog {
 interface PendingLogin {
   user?: string
   redirect?: string
+  previewCookie: string
   expires: number
 }
 
@@ -365,6 +367,10 @@ export class Site extends DurableObject<Env> {
       return ''
     }
     switch (message.type) {
+      case 'monpress.http.target':
+        return JSON.stringify(httpTarget(message.url, typeof message.base === 'string' ? message.base : undefined))
+      case 'monpress.http.dns':
+        return JSON.stringify(await resolveHttpHost(String(message.host)))
       case 'monpress.http':
         return JSON.stringify(await this.outbound(message as never))
       case 'monpress.cron':
@@ -376,16 +382,18 @@ export class Site extends DurableObject<Env> {
         const login = this.logins.get(String(message.code))
         this.logins.delete(String(message.code))
         if (!login || login.expires < Date.now()) return JSON.stringify({ ok: false })
-        return JSON.stringify({ ok: true, user: login.user, redirect: login.redirect })
+        return JSON.stringify({ ok: true, user: login.user, redirect: login.redirect, preview_cookie: login.previewCookie })
       }
       default:
         return ''
     }
   }
 
-  private async outbound(message: { url: string; method: string; headers: Record<string, string>; body: string | null; timeout: number; redirection: number; blocking: boolean; limitResponseSize?: number | null }) {
+  private async outbound(message: { url: string; method: string; headers: Record<string, string>; body: string | null; timeout: number; followRedirects: boolean; blocking: boolean; limitResponseSize?: number | null }) {
     try {
-      const target = new URL(message.url)
+      const canonical = httpTarget(message.url)
+      if (!canonical) return { error: 'A valid HTTP URL is required.' }
+      const target = new URL(canonical.url)
       const self = new URL(this.siteUrl())
       if (target.host === self.host || target.hostname === 'localhost' || target.hostname === '127.0.0.1') {
         // The site asking itself. Its one PHP process is busy with this request, so a request that does not wait for
@@ -396,14 +404,13 @@ export class Site extends DurableObject<Env> {
         }
         return { error: 'The site cannot request its own pages while it is answering a request.' }
       }
-      if (!/^https?:$/.test(target.protocol)) return { error: `Unsupported protocol ${target.protocol}` }
       // Everything this request has written so far is saved before anything outside can see its effects.
       this.store?.persist()
       const response = await fetch(target, {
         method: message.method,
         headers: message.headers,
         body: message.body && !['GET', 'HEAD'].includes(message.method) ? b64.decode(message.body) : undefined,
-        redirect: message.redirection > 0 ? 'follow' : 'manual',
+        redirect: 'manual',
         signal: AbortSignal.timeout(Math.max(1, Math.min(message.timeout || 5, 60)) * 1000),
       })
       const headers: Record<string, string> = {}
@@ -411,7 +418,11 @@ export class Site extends DurableObject<Env> {
         if (name !== 'set-cookie') headers[name] = value
       })
       const setCookies = typeof response.headers.getSetCookie === 'function' ? response.headers.getSetCookie() : []
-      const body = message.blocking ? await outboundBody(response, message.limitResponseSize) : new Uint8Array(0)
+      // PHP validates each Location before dispatching a new hop. Intermediate bodies can be discarded.
+      const redirect = message.followRedirects && [301, 302, 303, 307, 308].includes(response.status) && !!headers.location
+      const readBody = message.blocking && !redirect
+      const body = readBody ? await outboundBody(response, message.limitResponseSize) : new Uint8Array(0)
+      if (!readBody) await response.body?.cancel()
       return { status: response.status, statusText: response.statusText, headers, setCookies, body: b64.encode(body) }
     } catch (error) {
       return { error: error instanceof Error ? error.message : String(error) }
@@ -496,12 +507,16 @@ export class Site extends DurableObject<Env> {
     cloudflareClock(this.env.MONPRESS_CLOUDFLARE_CLOCK)
     const url = new URL(request.url)
     this.origin ||= url.origin
-    if (url.pathname === '/_monpress/login') return this.login(url)
+    if (url.pathname === '/_monpress/login') return this.login(request, url)
     if (url.pathname === '/_monpress/ops') return this.ops(request)
     if (request.method === 'GET' || request.method === 'HEAD') {
       const direct = await this.direct(url, request.method)
       if (direct) return direct
     }
+    return this.serveWordPress(request)
+  }
+
+  private async serveWordPress(request: Request): Promise<Response> {
     const body = ['GET', 'HEAD'].includes(request.method) ? undefined : new Uint8Array(await request.arrayBuffer())
     const response = await this.exclusive(() => this.phpRequest(request, body))
     this.afterRequest()
@@ -537,17 +552,24 @@ export class Site extends DurableObject<Env> {
     return null
   }
 
-  /** /_monpress/login?token=… (a signed login token) → WordPress's own login cookie for the administrator. */
-  private async login(url: URL): Promise<Response> {
+  /** Exchange a signed link for cookies only after WordPress resolves its requested account. */
+  private async login(request: Request, url: URL): Promise<Response> {
     const claims = await verifyToken(this.env.SITE_SECRET, url.searchParams.get('token') ?? '', 'login', this.env.SITE_ID)
-    if (!claims) return new Response('This sign-in link has expired. Open the site again from its control panel.', { status: 403, headers: { 'content-type': 'text/plain; charset=utf-8' } })
+    if (!claims) return new Response('This sign-in link is invalid or expired. Open the site again from its control panel.', { status: 403, headers: { 'content-type': 'text/plain; charset=utf-8', 'cache-control': 'no-store' } })
     await this.exclusive(() => this.boot())
     const code = randomToken(18)
-    this.logins.set(code, { user: claims.u, redirect: claims.r, expires: Date.now() + 60_000 })
     const preview = await signToken(this.env.SITE_SECRET, { p: 'preview', s: this.env.SITE_ID, exp: Math.floor(Date.now() / 1000) + 7 * 86400, n: randomToken(6) })
-    const headers = new Headers({ location: `/?monpress_login=${encodeURIComponent(code)}`, 'cache-control': 'no-store' })
-    headers.append('set-cookie', previewCookie(preview, url.protocol === 'https:'))
-    return new Response(null, { status: 302, headers })
+    this.logins.set(code, { user: claims.u, redirect: claims.r, previewCookie: previewCookie(preview, url.protocol === 'https:'), expires: Date.now() + 60_000 })
+    try {
+      const callback = new URL('/', url)
+      callback.searchParams.set('monpress_login', code)
+      const response = await this.serveWordPress(new Request(callback, { headers: request.headers }))
+      response.headers.set('cache-control', 'no-store')
+      response.headers.set('referrer-policy', 'no-referrer')
+      return response
+    } finally {
+      this.logins.delete(code)
+    }
   }
 
   // ---------------------------------------------------------------- ops (control plane)

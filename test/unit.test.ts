@@ -176,6 +176,16 @@ describe('tokens', () => {
     expect(await verifyToken('other-secret', token, 'login', 'site-a')).toBeNull()
   })
 
+  it('only treats an omitted WordPress login as the owner', async () => {
+    const claims = { p: 'login' as const, s: 'site-a', exp }
+    const verify = async (user: unknown) => verifyToken(secret, await signToken(secret, { ...claims, u: user as string }), 'login', 'site-a')
+    expect(await verify(undefined)).toEqual(claims)
+    expect((await verify('0'))?.u).toBe('0')
+    for (const subject of ['', ' ', ' admin ', null, false, 0, [], {}]) {
+      expect(await verify(subject)).toBeNull()
+    }
+  })
+
   it('refuses expired and tampered tokens', async () => {
     expect(await verifyToken(secret, await signToken(secret, { p: 'ops', s: 's', exp: Math.floor(Date.now() / 1000) - 1 }), 'ops', 's')).toBeNull()
     const token = await signToken(secret, { p: 'ops', s: 's', exp })

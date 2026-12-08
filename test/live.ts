@@ -9,7 +9,8 @@
  * with a signed link, uploads, and that a private site shows nothing without a preview cookie.
  */
 import { spawn, type ChildProcess } from 'node:child_process'
-import { mkdtempSync } from 'node:fs'
+import { mkdtempSync, readFileSync } from 'node:fs'
+import { URL as FileURL } from 'node:url'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { signToken } from '../src/tokens.ts'
@@ -100,6 +101,9 @@ async function main() {
     check('PHP sessions are off, with WordPress loaded', sessions.status === 200 && sessionState.start === false && sessionState.decode === false && sessionState.auto === '0', String(sessions.body.text))
     check('PHP starts with a valid timezone (no startup warning to log)', sessionState.tz === 'UTC', String(sessionState.tz))
 
+    const policy = await ops({ op: 'php', code: readFileSync(new FileURL('./fixtures/http-policy.php', import.meta.url), 'utf8') })
+    check('WordPress HTTP policy and credentials are applied at each hop', policy.body.exitCode === 0 && policy.body.text === 'ok', policy.body.errors)
+
     // Scheduled events run when the site is woken for them: an event already due is run (and so unscheduled), and the
     // next wake is in the future. Before 20 November 2026 nothing ever ran, and every site was woken every 30 s.
     await ops({ op: 'php', code: `<?php require_once '/wordpress/wp-load.php'; wp_schedule_single_event(time() - 60, 'monpress_live_check'); echo 'ok';` })
@@ -188,6 +192,13 @@ async function main() {
     check('a private site shows nothing without a preview cookie', hidden.status === 403 && (await hidden.text()).includes('Coming soon'), String(hidden.status))
     const hiddenLogin = await fetch(`${BASE}/wp-login.php`)
     check('a private site hides its login page too', hiddenLogin.status === 403, String(hiddenLogin.status))
+    for (const user of ['former-site-member', '0', '', ' ']) {
+      const denied = await login(user)
+      check(`a private site refuses the named account ${JSON.stringify(user)} without issuing cookies`, denied.response.status === 403 && denied.headers.cookie === '', String(denied.response.status))
+      await denied.response.text()
+    }
+    const owner = await login()
+    check('an owner link opens private wp-admin and grants preview', owner.response.status === 200 && title(await owner.response.text()).startsWith('Dashboard') && owner.headers.cookie.includes('monpress_preview='))
     const preview = await signToken(SECRET, { p: 'preview', s: SITE, exp: Math.floor(Date.now() / 1000) + 120 })
     const shown = await fetch(`${BASE}/`, { headers: { cookie: `monpress_preview=${preview}` } })
     check('a preview cookie shows the private site', shown.status === 200 && title(await shown.text()) === 'MonPress', String(shown.status))

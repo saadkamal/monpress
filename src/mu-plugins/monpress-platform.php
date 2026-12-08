@@ -67,8 +67,7 @@ add_filter('pre_wp_mail', function ($return, $atts) {
 }, 10, 2);
 
 /**
- * Signing in from the control panel. The host gives a one-time code for a link it signed; WordPress then sets its own
- * login cookie for the site's administrator, exactly as wp-login.php would.
+ * Signing in from the control panel. WordPress resolves the signed link's account before sending either cookie.
  */
 add_action('init', function () {
     if (empty($_GET['monpress_login'])) {
@@ -78,19 +77,22 @@ add_action('init', function () {
     if (empty($answer['ok'])) {
         wp_die(esc_html__('This sign-in link has expired or was already used. Open the site again from its control panel.'), 403);
     }
-    $user = null;
-    if (!empty($answer['user'])) {
-        $user = get_user_by('login', $answer['user']);
-    }
-    if (!$user) {
+    if (array_key_exists('user', $answer)) {
+        $login = $answer['user'];
+        $user = is_string($login) && trim($login) !== '' ? get_user_by('login', $login) : false;
+        if (!$user || strcasecmp($user->user_login, $login) !== 0) {
+            wp_die(esc_html__('This sign-in link could not be used. Open the site again from its control panel.'), 403);
+        }
+    } else {
         $admins = get_users(['role' => 'administrator', 'number' => 1, 'orderby' => 'ID', 'order' => 'ASC']);
         $user = $admins ? $admins[0] : null;
-    }
-    if (!$user) {
-        wp_die(esc_html__('This site has no administrator to sign in as.'), 500);
+        if (!$user) {
+            wp_die(esc_html__('This site has no administrator to sign in as.'), 500);
+        }
     }
     wp_set_current_user($user->ID);
     wp_set_auth_cookie($user->ID, true, is_ssl());
+    header('Set-Cookie: ' . $answer['preview_cookie'], false);
     do_action('wp_login', $user->user_login, $user);
     $to = !empty($answer['redirect']) ? wp_validate_redirect($answer['redirect'], admin_url()) : admin_url();
     wp_safe_redirect($to);

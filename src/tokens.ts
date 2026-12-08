@@ -15,7 +15,7 @@ export interface TokenClaims {
   s: string
   /** expiry, seconds since the epoch */
   exp: number
-  /** login: WordPress user to sign in as (optional; defaults to the first administrator) */
+  /** login: WordPress user to sign in as. Only omission requests the owner (first administrator). */
   u?: string
   /** login: where to go after signing in (optional; a path or a URL on the site) */
   r?: string
@@ -68,7 +68,11 @@ export async function verifyToken(secret: string, token: string, purpose: TokenP
   } catch {
     return null
   }
-  if (claims.p !== purpose || claims.s !== site || typeof claims.exp !== 'number' || claims.exp * 1000 <= now) return null
+  if (!claims || claims.p !== purpose || claims.s !== site || !Number.isFinite(claims.exp) || claims.exp * 1000 <= now) return null
+  if (purpose === 'login') {
+    if ('u' in claims && (typeof claims.u !== 'string' || claims.u === '' || claims.u !== claims.u.trim())) return null
+    if ('r' in claims && typeof claims.r !== 'string') return null
+  }
   return claims
 }
 
