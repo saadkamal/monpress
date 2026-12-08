@@ -1,0 +1,9 @@
+{
+  "schema": 1,
+  "wordpress": "7.2",
+  "php": "8.3.37",
+  "advisories": [
+    { "id": "wordpress-7-1-5", "component": "wordpress", "from": "7.1", "fixed": "7.1.5" },
+    { "id": "php-8-3-37", "component": "php", "from": "8.3.0", "fixed": "8.3.37" }
+  ]
+}

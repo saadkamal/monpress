@@ -20,8 +20,10 @@ import { signToken, verifyToken, wordpressSalts } from './tokens.ts'
 import { previewCookie } from './cookies.ts'
 import { defaultAdminEmail, projectCodePath } from './paths.ts'
 import { mailPayload } from './mail.ts'
+import { outboundBody } from './outbound-body.ts'
 import httpPlugin from './mu-plugins/monpress-http.php'
 import platformPlugin from './mu-plugins/monpress-platform.php'
+import updatesPlugin from './mu-plugins/monpress-updates.php'
 import exportLibrary from './php/export.php'
 
 export const MONPRESS_VERSION = '0.1.0'
@@ -40,6 +42,8 @@ export interface Env {
   SITE_URL?: string
   SITE_TITLE?: string
   SITE_LANGUAGE?: string
+  /** Set to 'off' to disable MonPress update metadata checks in wp-admin. */
+  MONPRESS_UPDATE_CHECKS?: string
   ADMIN_EMAIL?: string
   ADMIN_USER?: string
   /** "public" once the site is published; anything else keeps it private to people with a preview cookie. */
@@ -237,6 +241,7 @@ export class Site extends DurableObject<Env> {
         DISALLOW_FILE_EDIT: true,
         DISALLOW_FILE_MODS: true,
         AUTOMATIC_UPDATER_DISABLED: true,
+        MONPRESS_UPDATE_CHECKS: this.env.MONPRESS_UPDATE_CHECKS === 'off' ? 'off' : 'on',
         WP_AUTO_UPDATE_CORE: false,
         // Scheduled events are run by the host when they are due (monpress-platform.php).
         DISABLE_WP_CRON: true,
@@ -270,6 +275,7 @@ export class Site extends DurableObject<Env> {
           FS.mkdirTree(`${DOCROOT}/wp-content/mu-plugins`)
           FS.writeFile(`${DOCROOT}/wp-content/mu-plugins/monpress-http.php`, httpPlugin)
           FS.writeFile(`${DOCROOT}/wp-content/mu-plugins/monpress-platform.php`, platformPlugin)
+          FS.writeFile(`${DOCROOT}/wp-content/mu-plugins/monpress-updates.php`, updatesPlugin)
           // Outside the document root: only the control plane's export runs it.
           FS.mkdirTree('/internal/monpress')
           FS.writeFile('/internal/monpress/export.php', exportLibrary)
@@ -377,7 +383,7 @@ export class Site extends DurableObject<Env> {
     }
   }
 
-  private async outbound(message: { url: string; method: string; headers: Record<string, string>; body: string | null; timeout: number; redirection: number; blocking: boolean }) {
+  private async outbound(message: { url: string; method: string; headers: Record<string, string>; body: string | null; timeout: number; redirection: number; blocking: boolean; limitResponseSize?: number | null }) {
     try {
       const target = new URL(message.url)
       const self = new URL(this.siteUrl())
@@ -405,7 +411,7 @@ export class Site extends DurableObject<Env> {
         if (name !== 'set-cookie') headers[name] = value
       })
       const setCookies = typeof response.headers.getSetCookie === 'function' ? response.headers.getSetCookie() : []
-      const body = message.blocking ? new Uint8Array(await response.arrayBuffer()) : new Uint8Array(0)
+      const body = message.blocking ? await outboundBody(response, message.limitResponseSize) : new Uint8Array(0)
       return { status: response.status, statusText: response.statusText, headers, setCookies, body: b64.encode(body) }
     } catch (error) {
       return { error: error instanceof Error ? error.message : String(error) }

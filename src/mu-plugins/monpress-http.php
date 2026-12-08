@@ -46,6 +46,7 @@ add_filter('pre_http_request', function ($pre, $args, $url) {
         'body' => $body === null || $body === '' ? null : base64_encode((string) $body),
         'timeout' => (float) ($args['timeout'] ?? 5),
         'redirection' => (int) ($args['redirection'] ?? 5),
+        'limitResponseSize' => is_numeric($args['limit_response_size'] ?? null) ? (int) $args['limit_response_size'] : null,
         'blocking' => !isset($args['blocking']) || (bool) $args['blocking'],
     ]));
     $data = json_decode((string) $reply, true);

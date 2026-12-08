@@ -9,8 +9,9 @@
  * Nothing in WordPress is modified or left out: every file of the release is in a pack.
  */
 import { createHash } from 'node:crypto'
-import { mkdirSync, writeFileSync } from 'node:fs'
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import path from 'node:path'
+import { URL } from 'node:url'
 import { unzipSync } from 'fflate'
 import { encodePack, type ManifestEntry, type PackInput } from '../src/pack-format.ts'
 
@@ -20,7 +21,8 @@ const OUT = path.resolve(args.get('out') || 'dist/catalog')
 // Workers static assets refuse files over 25 MiB; R2 has no such limit, but the same packs serve both.
 const MAX_PACK_BYTES = Number(args.get('max-pack-mib') || 20) * 1024 * 1024
 
-const CORE_VERSION = args.get('core') || '7.1.5'
+const stable = JSON.parse(readFileSync(new URL('../updates/stable.json', import.meta.url), 'utf8'))
+const CORE_VERSION: string = args.get('core') || stable.wordpress
 const SQLITE_VERSION = args.get('sqlite') || '3.2.0'
 const DEFAULT_THEME = 'twentytwentyfive'
 
