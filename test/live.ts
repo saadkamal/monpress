@@ -186,6 +186,8 @@ async function main() {
     const preview = await signToken(SECRET, { p: 'preview', s: SITE, exp: Math.floor(Date.now() / 1000) + 120 })
     const shown = await fetch(`${BASE}/`, { headers: { cookie: `monpress_preview=${preview}` } })
     check('a preview cookie shows the private site', shown.status === 200 && title(await shown.text()) === 'MonPress', String(shown.status))
+    const privateAsset = await fetch(`${BASE}/wp-includes/css/dist/block-library/style.min.css`, { method: 'HEAD', headers: { cookie: `monpress_preview=${preview}` } })
+    check('private preview assets are never shared-cacheable', privateAsset.status === 200 && privateAsset.headers.get('cache-control') === 'private, no-store', String(privateAsset.status))
     const link = await fetch(`${BASE}/?p=1&monpress_preview=${encodeURIComponent(preview)}`, { redirect: 'manual' })
     const linkCookie = link.headers.getSetCookie().find((line) => line.startsWith('monpress_preview='))
     check('a preview link sets the cookie and continues without the token', link.status === 302 && link.headers.get('location') === '/?p=1' && !!linkCookie, `${link.status} ${link.headers.get('location')}`)

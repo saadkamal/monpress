@@ -6,6 +6,14 @@ jobs:
   wordpress:
     runs-on: ubuntu-latest
     timeout-minutes: 20
+    services:
+      mysql:
+        image: mysql:8.4
+        env:
+          MYSQL_ROOT_PASSWORD: local-ci-only
+          MYSQL_DATABASE: wordpress
+        ports: ['3306:3306']
+        options: --health-cmd="mysqladmin ping -h 127.0.0.1" --health-interval=5s --health-timeout=5s --health-retries=20
     env:
       WRANGLER_SEND_METRICS: 'false'
     steps:
@@ -21,3 +29,9 @@ jobs:
       - run: npm run catalog
       - run: npm run build
       - run: npm run test:live
+        env:
+          MONPRESS_EXPORT_OUT: ${{ runner.temp }}/monpress-export.zip
+      - name: Restore the export on native WordPress and MySQL
+        env:
+          MYSQL_PASSWORD: local-ci-only
+        run: bash test/portable.sh "${{ runner.temp }}/monpress-export.zip" http://localhost:8791

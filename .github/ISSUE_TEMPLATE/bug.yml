@@ -1,0 +1,23 @@
+name: Bug report
+description: Report unexpected behavior in the MonPress runtime or setup.
+labels: [bug]
+body:
+  - type: input
+    id: version
+    attributes:
+      label: MonPress version or commit
+    validations:
+      required: true
+  - type: textarea
+    id: reproduction
+    attributes:
+      label: Steps to reproduce
+      description: Include Node, Wrangler and WordPress versions and whether this happened locally or on Cloudflare. Remove secrets and private site data.
+    validations:
+      required: true
+  - type: textarea
+    id: result
+    attributes:
+      label: Expected and observed result
+    validations:
+      required: true

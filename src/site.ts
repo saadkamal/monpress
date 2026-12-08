@@ -179,9 +179,10 @@ export class Site extends DurableObject<Env> {
 
   /** A catalog object whose name ends in its SHA-256 is checked against it, so a damaged copy is never run. */
   private async readVerified(name: string): Promise<Uint8Array> {
+    const expected = name.match(/(?:^|\/)([0-9a-f]{64})\.(?:mpk|zip)$/)?.[1]
+    if (!expected) throw new Error('Catalog object names must include a SHA-256 digest')
     const bytes = await this.readCatalog(name)
-    const expected = name.match(/([0-9a-f]{64})\.[a-z]+$/)?.[1]
-    if (expected && (await sha256Hex(bytes)) !== expected) throw new Error(`Catalog object ${name} does not match its checksum`)
+    if ((await sha256Hex(bytes)) !== expected) throw new Error(`Catalog object ${name} does not match its checksum`)
     return bytes
   }
 

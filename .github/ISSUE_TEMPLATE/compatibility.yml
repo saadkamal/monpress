@@ -1,0 +1,24 @@
+name: Theme or plugin compatibility
+description: Share a reproducible compatibility result for an existing WordPress extension.
+labels: [compatibility]
+body:
+  - type: input
+    id: extension
+    attributes:
+      label: Extension name, upstream link and version
+    validations:
+      required: true
+  - type: textarea
+    id: environment
+    attributes:
+      label: Test environment and setup
+      description: Include the MonPress revision, WordPress version and how the extension was provisioned.
+    validations:
+      required: true
+  - type: textarea
+    id: observations
+    attributes:
+      label: What did you try and what happened?
+      description: Include specific workflows that passed or failed.
+    validations:
+      required: true

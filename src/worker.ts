@@ -72,8 +72,12 @@ export default {
     if (env.VISIBILITY !== 'public') {
       const preview = cookieValue(request, 'monpress_preview')
       if (!preview || !(await verifyToken(env.SITE_SECRET, preview, 'preview', env.SITE_ID))) return privatePage()
+      const response = withFrameSafeCookies(await site.fetch(request), url.protocol === 'https:')
+      const headers = new Headers(response.headers)
+      headers.set('cache-control', 'private, no-store')
+      return new Response(response.body, { status: response.status, statusText: response.statusText, headers })
     }
-    if (env.VISIBILITY === 'public' && request.method === 'GET' && !request.headers.has('cookie') && staticType(url.pathname)) {
+    if (request.method === 'GET' && !request.headers.has('cookie') && staticType(url.pathname)) {
       return cachedStatic(request, ctx, () => site.fetch(request))
     }
     return withFrameSafeCookies(await site.fetch(request), url.protocol === 'https:')
