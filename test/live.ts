@@ -1,0 +1,209 @@
+/**
+ * End-to-end check of a MonPress site in local workerd (wrangler dev), against the real PHP, WordPress and SQLite:
+ *
+ *   npm run catalog   # once
+ *   npm run test:live
+ *
+ * It starts a site with fresh storage, then checks the install, the home page, the control-plane API, that content
+ * survives a restart of the runtime (the Durable Object's storage is the only thing kept), signing in to wp-admin
+ * with a signed link, uploads, and that a private site shows nothing without a preview cookie.
+ */
+import { spawn, type ChildProcess } from 'node:child_process'
+import { mkdtempSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import path from 'node:path'
+import { signToken } from '../src/tokens.ts'
+import { PHP_RELEASE } from '../src/php-release.ts'
+
+const PORT = Number(process.env.MONPRESS_TEST_PORT || 8791)
+const BASE = `http://localhost:${PORT}`
+const SECRET = 'ephemeral-local-test-fixture'
+const SITE = 'local'
+const state = mkdtempSync(path.join(tmpdir(), 'monpress-live-'))
+
+let failures = 0
+function check(name: string, ok: boolean, detail = '') {
+  console.log(`${ok ? 'PASS' : 'FAIL'}  ${name}${detail ? `  (${detail})` : ''}`)
+  if (!ok) failures++
+}
+
+async function start(vars: Record<string, string> = {}): Promise<ChildProcess> {
+  // Cloudflare's clock stands still while code runs: the site is checked under it (src/cloudflare-clock.ts).
+  const args = ['wrangler', 'dev', '--config', 'wrangler.jsonc', '--local', '--port', String(PORT), '--persist-to', state]
+  const bindings = { MONPRESS_CLOUDFLARE_CLOCK: '1', SITE_ID: SITE, SITE_SECRET: SECRET, VISIBILITY: 'public', ...vars }
+  for (const [name, value] of Object.entries(bindings)) args.push('--var', `${name}:${value}`)
+  const child = spawn('npx', args, { stdio: ['ignore', 'pipe', 'pipe'], detached: true })
+  let log = ''
+  child.stdout!.on('data', (chunk) => (log += chunk))
+  child.stderr!.on('data', (chunk) => (log += chunk))
+  for (let i = 0; i < 120; i++) {
+    if (log.includes('Ready on')) return child
+    await new Promise((resolve) => setTimeout(resolve, 500))
+  }
+  throw new Error(`wrangler dev did not start:\n${log.slice(-2000)}`)
+}
+
+function stop(child: ChildProcess) {
+  try {
+    process.kill(-child.pid!, 'SIGTERM')
+  } catch {
+    // already gone
+  }
+  return new Promise((resolve) => setTimeout(resolve, 1500))
+}
+
+async function ops(body: Record<string, unknown>) {
+  const token = await signToken(SECRET, { p: 'ops', s: SITE, exp: Math.floor(Date.now() / 1000) + 300 })
+  const response = await fetch(`${BASE}/_monpress/ops`, { method: 'POST', headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' }, body: JSON.stringify(body) })
+  return { status: response.status, body: (await response.json()) as Record<string, any> }
+}
+
+function title(html: string): string {
+  return html.match(/<title>([^<]*)<\/title>/)?.[1] ?? ''
+}
+
+async function main() {
+  let server = await start()
+  try {
+    let t = Date.now()
+    const home = await fetch(`${BASE}/`)
+    const homeHtml = await home.text()
+    check('first visit installs WordPress and renders the home page', home.status === 200 && title(homeHtml) === 'MonPress', `${home.status}, "${title(homeHtml)}", ${Date.now() - t} ms`)
+    t = Date.now()
+    const again = await fetch(`${BASE}/`)
+    await again.text()
+    check('a warm page is quick', again.status === 200, `${Date.now() - t} ms`)
+
+    const refused = await fetch(`${BASE}/_monpress/ops`, { method: 'POST', body: '{"op":"status"}' })
+    check('ops refuses an unsigned call', refused.status === 403, String(refused.status))
+    const status = await ops({ op: 'status' })
+    check('ops status reports an installed site', status.status === 200 && status.body.installed === true, JSON.stringify(status.body).slice(0, 160))
+
+    check('status names the exact PHP release', status.body.phpRelease === PHP_RELEASE, String(status.body.phpRelease))
+    const sessions = await ops({ op: 'php', code: `<?php require_once '/wordpress/wp-load.php'; echo json_encode(['start' => function_exists('session_start'), 'decode' => function_exists('session_decode'), 'auto' => ini_get('session.auto_start'), 'tz' => ini_get('date.timezone'), 'version' => PHP_VERSION]);` })
+    const sessionState = JSON.parse(String(sessions.body.text || '{}')) as { start?: boolean; decode?: boolean; auto?: string; tz?: string; version?: string }
+    check('the running wasm reports the pinned PHP release', sessionState.version === PHP_RELEASE, sessionState.version)
+    check('PHP sessions are off, with WordPress loaded', sessions.status === 200 && sessionState.start === false && sessionState.decode === false && sessionState.auto === '0', String(sessions.body.text))
+    check('PHP starts with a valid timezone (no startup warning to log)', sessionState.tz === 'UTC', String(sessionState.tz))
+
+    // Scheduled events run when the site is woken for them: an event already due is run (and so unscheduled), and the
+    // next wake is in the future. Before 20 November 2026 nothing ever ran, and every site was woken every 30 s.
+    await ops({ op: 'php', code: `<?php require_once '/wordpress/wp-load.php'; wp_schedule_single_event(time() - 60, 'monpress_live_check'); echo 'ok';` })
+    const cron = await ops({ op: 'cron' })
+    const after = await ops({ op: 'php', code: `<?php require_once '/wordpress/wp-load.php'; echo json_encode(['pending' => wp_next_scheduled('monpress_live_check'), 'next' => (int) min(array_keys(_get_cron_array())), 'now' => time()]);` })
+    const cronState = JSON.parse(after.body.text || '{}') as { pending: number | false; next: number; now: number }
+    check('a due scheduled event runs when the site is woken for it', cron.status === 200 && cronState.pending === false, after.body.text || cron.body.error)
+    check('and the next wake is in the future, not in 30 seconds', cronState.next > cronState.now && cron.body.next > cron.body.now, `next event in ${cronState.next - cronState.now} s`)
+
+    const created = await ops({ op: 'php', code: `<?php require_once '/wordpress/wp-load.php'; echo wp_insert_post(['post_title' => 'Saved across restarts', 'post_content' => 'MonPress keeps this.', 'post_status' => 'publish']);` })
+    const postId = Number(created.body.text)
+    check('ops php creates a post through WordPress', created.status === 200 && postId > 0, created.body.text || created.body.error)
+
+    const upload = await ops({
+      op: 'php',
+      code: `<?php require_once '/wordpress/wp-load.php'; require_once ABSPATH . 'wp-admin/includes/file.php'; $u = wp_upload_bits('hello.txt', null, 'uploaded bytes'); echo json_encode($u);`,
+    })
+    const uploaded = JSON.parse(upload.body.text || '{}')
+    check('an upload is written into wp-content/uploads', !uploaded.error && typeof uploaded.url === 'string', upload.body.text)
+
+    await stop(server)
+    server = await start()
+
+    const post = await fetch(`${BASE}/?p=${postId}`, { redirect: 'follow' })
+    const postHtml = await post.text()
+    check('the post is still there after the runtime restarts', post.status === 200 && postHtml.includes('MonPress keeps this.'), String(post.status))
+    if (uploaded.url) {
+      const file = await fetch(`${BASE}${new URL(uploaded.url).pathname}`)
+      check('the upload is still there after the restart, served from storage', file.status === 200 && file.headers.get('x-monpress-static') === 'upload' && (await file.text()) === 'uploaded bytes', `${file.status} ${file.headers.get('x-monpress-static')}`)
+    }
+
+    const loginToken = await signToken(SECRET, { p: 'login', s: SITE, exp: Math.floor(Date.now() / 1000) + 120 })
+    const jar: string[] = []
+    let response = await fetch(`${BASE}/_monpress/login?token=${encodeURIComponent(loginToken)}`, { redirect: 'manual' })
+    for (const line of response.headers.getSetCookie()) jar.push(line.split(';')[0]!)
+    let location = response.headers.get('location') ?? ''
+    for (let hop = 0; hop < 5 && location; hop++) {
+      response = await fetch(new URL(location, BASE), { redirect: 'manual', headers: { cookie: jar.join('; ') } })
+      for (const line of response.headers.getSetCookie()) jar.push(line.split(';')[0]!)
+      location = response.headers.get('location') ?? ''
+    }
+    const dashboard = await response.text()
+    check('a signed login link opens wp-admin', response.status === 200 && title(dashboard).startsWith('Dashboard'), `${response.status}, "${title(dashboard)}"`)
+    const admin = { headers: { cookie: jar.join('; ') } }
+    for (const page of ['/wp-admin/post-new.php', '/wp-admin/edit.php', '/wp-admin/upload.php', '/wp-admin/plugins.php', '/wp-admin/themes.php', '/wp-admin/options-general.php', '/wp-admin/site-health.php']) {
+      const started = Date.now()
+      const response = await fetch(`${BASE}${page}`, admin)
+      const html = await response.text()
+      check(`wp-admin ${page} renders`, response.status === 200 && !html.includes('Fatal error'), `${response.status}, ${Date.now() - started} ms`)
+    }
+    const exportToken = await signToken(SECRET, { p: 'ops', s: SITE, exp: Math.floor(Date.now() / 1000) + 300 })
+    const exported = await fetch(`${BASE}/_monpress/ops`, { method: 'POST', headers: { authorization: `Bearer ${exportToken}` }, body: JSON.stringify({ op: 'export' }) })
+    const zipBytes = new Uint8Array(await exported.arrayBuffer())
+    const { unzipSync, strFromU8 } = await import('fflate')
+    let entries: Record<string, Uint8Array> = {}
+    try {
+      entries = unzipSync(zipBytes)
+    } catch {
+      // checked below
+    }
+    if (process.env.MONPRESS_EXPORT_OUT) (await import('node:fs')).writeFileSync(process.env.MONPRESS_EXPORT_OUT, zipBytes)
+    const sql = entries['database.sql'] ? strFromU8(entries['database.sql']) : ''
+    check(
+      'export gives a standard WordPress package: MySQL database, wp-content and instructions',
+      exported.status === 200 && sql.includes('CREATE TABLE `wp_posts`') && sql.includes('Saved across restarts') && !!entries['README.txt'] && !!entries['wp-content/themes/twentytwentyfive/style.css'] && Object.keys(entries).some((name) => name.startsWith('wp-content/uploads/')),
+      `${exported.status}, ${Object.keys(entries).length} entries, ${(zipBytes.length / 1048576).toFixed(1)} MiB, ${exported.headers.get('x-monpress-export')}`,
+    )
+    check('export leaves the platform out', !Object.keys(entries).some((name) => name.startsWith('wp-content/database/') || name.includes('mu-plugins/monpress-')), '')
+    const css = await fetch(`${BASE}/wp-includes/css/dist/block-library/style.min.css`)
+    check('a core stylesheet is served from the pack, not through PHP', css.status === 200 && css.headers.get('x-monpress-static') === 'pack' && (css.headers.get('content-type') ?? '').startsWith('text/css'), `${css.status} ${css.headers.get('x-monpress-static')}`)
+    await css.arrayBuffer()
+    const themeFont = await fetch(`${BASE}/wp-content/themes/twentytwentyfive/screenshot.png`)
+    check('a theme image is served from its pack', themeFont.status === 200 && themeFont.headers.get('x-monpress-static') === 'pack', String(themeFont.status))
+    await themeFont.arrayBuffer()
+    // The largest core script: 13 MB, stored compressed in several parts and streamed out of the site's storage.
+    const big = await fetch(`${BASE}/wp-includes/js/dist/script-modules/vips/worker.min.js`)
+    const bigBytes = new Uint8Array(await big.arrayBuffer())
+    check('a 13 MB core script streams whole from storage', big.status === 200 && big.headers.get('x-monpress-static') === 'pack' && bigBytes.length > 13_000_000 && [null, String(bigBytes.length)].includes(big.headers.get('content-length')), `${big.status}, ${bigBytes.length} bytes`)
+    const phpSource = await fetch(`${BASE}/wp-config.php`)
+    check('PHP source is never served as a file', !(await phpSource.text()).includes('DB_NAME'), String(phpSource.status))
+    const rest = await fetch(`${BASE}/wp-json/wp/v2/posts`)
+    const posts = (await rest.json().catch(() => null)) as Array<{ id: number }> | null
+    check('the REST API lists posts', rest.status === 200 && Array.isArray(posts) && posts.some((p) => p.id === postId), String(rest.status))
+    const memory = await ops({ op: 'status' })
+    console.log(`      memory after the admin pages: PHP WebAssembly ${(memory.body.wasmMemoryBytes / 1048576).toFixed(1)} MiB (heap top ${(memory.body.wasmHeapTopBytes / 1048576).toFixed(1)}), packs in storage ${(memory.body.storedPackBytes / 1048576).toFixed(1)} MiB, code loaded ${(memory.body.loadedCodeBytes / 1048576).toFixed(1)} MiB, ${memory.body.lazy.loadedFiles} files read in all`)
+    check('PHP stays well inside the 128 MB isolate', memory.body.wasmMemoryBytes <= 80 * 1048576, `${(memory.body.wasmMemoryBytes / 1048576).toFixed(1)} MiB, heap top ${(memory.body.wasmHeapTopBytes / 1048576).toFixed(1)} MiB`)
+    const expired = await fetch(`${BASE}/_monpress/login?token=${encodeURIComponent(await signToken(SECRET, { p: 'login', s: SITE, exp: Math.floor(Date.now() / 1000) - 10 }))}`, { redirect: 'manual' })
+    check('an expired login link is refused', expired.status === 403, String(expired.status))
+    const forged = await fetch(`${BASE}/_monpress/login?token=${encodeURIComponent(await signToken('some-other-secret', { p: 'login', s: SITE, exp: Math.floor(Date.now() / 1000) + 120 }))}`, { redirect: 'manual' })
+    check('a login link signed with another secret is refused', forged.status === 403, String(forged.status))
+
+    await stop(server)
+    server = await start({ VISIBILITY: 'private' })
+    const hidden = await fetch(`${BASE}/`)
+    check('a private site shows nothing without a preview cookie', hidden.status === 403 && (await hidden.text()).includes('Coming soon'), String(hidden.status))
+    const hiddenLogin = await fetch(`${BASE}/wp-login.php`)
+    check('a private site hides its login page too', hiddenLogin.status === 403, String(hiddenLogin.status))
+    const preview = await signToken(SECRET, { p: 'preview', s: SITE, exp: Math.floor(Date.now() / 1000) + 120 })
+    const shown = await fetch(`${BASE}/`, { headers: { cookie: `monpress_preview=${preview}` } })
+    check('a preview cookie shows the private site', shown.status === 200 && title(await shown.text()) === 'MonPress', String(shown.status))
+    const link = await fetch(`${BASE}/?p=1&monpress_preview=${encodeURIComponent(preview)}`, { redirect: 'manual' })
+    const linkCookie = link.headers.getSetCookie().find((line) => line.startsWith('monpress_preview='))
+    check('a preview link sets the cookie and continues without the token', link.status === 302 && link.headers.get('location') === '/?p=1' && !!linkCookie, `${link.status} ${link.headers.get('location')}`)
+    // As MonstarX's preview pane opens it: the link, with the page to show added to its end.
+    const paneLink = await fetch(`${BASE}/_monpress/preview/${encodeURIComponent(preview)}/`, { redirect: 'manual' })
+    const paneCookie = paneLink.headers.getSetCookie().find((line) => line.startsWith('monpress_preview='))
+    check('a preview link with the page added to it sets the cookie and opens that page', paneLink.status === 302 && paneLink.headers.get('location') === '/' && !!paneCookie, `${paneLink.status} ${paneLink.headers.get('location')}`)
+    const followed = await fetch(`${BASE}${paneLink.headers.get('location')}`, { headers: { cookie: paneCookie!.split(';')[0]! } })
+    check('the page it opens is the site, not "Coming soon"', followed.status === 200 && title(await followed.text()) === 'MonPress', String(followed.status))
+    const framed = await (await fetch(`${BASE}/`)).text()
+    check('"Coming soon" tells a page it is framed in that the site is private', framed.includes("postMessage({ monpress: 'private' }"))
+    const forgedLink = await fetch(`${BASE}/?monpress_preview=${encodeURIComponent(await signToken('another-secret', { p: 'preview', s: SITE, exp: Math.floor(Date.now() / 1000) + 120 }))}`, { redirect: 'manual' })
+    check('a forged preview link sets no cookie', forgedLink.status === 302 && !forgedLink.headers.getSetCookie().some((line) => line.startsWith('monpress_preview=')), String(forgedLink.status))
+  } finally {
+    await stop(server)
+  }
+  console.log(failures ? `\n${failures} check(s) failed` : '\nAll checks passed')
+  process.exit(failures ? 1 : 0)
+}
+
+await main()

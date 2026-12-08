@@ -1,0 +1,8 @@
+.wrangler-dev*.log
+.wrangler/
+dist/
+node_modules/
+
+.dev.vars*
+.env*
+*.zip

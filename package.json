@@ -1,0 +1,35 @@
+{
+  "name": "monpress",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Stock WordPress on Cloudflare Workers and Durable Objects. WordPress core is never modified.",
+  "license": "GPL-2.0-or-later",
+  "type": "module",
+  "scripts": {
+    "catalog": "node scripts/build-catalog.ts",
+    "dev": "wrangler dev --config wrangler.jsonc --local --ip 127.0.0.1",
+    "build": "node -e \"require('node:fs').mkdirSync('dist/catalog',{recursive:true})\" && wrangler deploy --dry-run --config wrangler.jsonc --outdir dist/worker",
+    "typecheck": "tsc --noEmit -p tsconfig.json",
+    "test": "vitest run",
+    "test:live": "node test/live.ts",
+    "admin-link": "node --env-file=.dev.vars scripts/admin-link.ts"
+  },
+  "dependencies": {
+    "@php-wasm/universal": "3.1.68",
+    "@php-wasm/web-8-3": "3.1.68",
+    "@wp-playground/wordpress": "3.1.68",
+    "fflate": "0.8.4"
+  },
+  "devDependencies": {
+    "@cloudflare/workers-types": "^5.20261110.1",
+    "@types/node": "^24.19.4",
+    "typescript": "~6.0.3",
+    "vitest": "^5.0.5",
+    "wrangler": "^4.159.0"
+  },
+  "author": "Saad Kamal (https://github.com/saadkamal)",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/saadkamal/monpress.git"
+  }
+}

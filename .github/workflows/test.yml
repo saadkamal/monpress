@@ -1,0 +1,23 @@
+name: Test MonPress
+on: [push, pull_request]
+permissions:
+  contents: read
+jobs:
+  wordpress:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      WRANGLER_SEND_METRICS: 'false'
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci --ignore-scripts
+      - run: node scripts/init-local.mjs
+      - run: npm run typecheck
+      - run: npm test
+      - run: npm run catalog
+      - run: npm run build
+      - run: npm run test:live

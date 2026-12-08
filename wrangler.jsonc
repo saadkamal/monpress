@@ -1,0 +1,23 @@
+{
+  "name": "monpress-site",
+  "main": "src/worker.ts",
+  "compatibility_date": "2026-11-01",
+  "rules": [
+    { "type": "CompiledWasm", "globs": ["**/*.wasm"], "fallthrough": false },
+    { "type": "Text", "globs": ["**/*.php"], "fallthrough": false }
+  ],
+  // The PHP loader resolves its own .wasm next to itself at import time; the module is handed over instead
+  // (src/php-runtime.ts), so any absolute URL will do.
+  "define": { "import.meta.url": "\"https://monpress.invalid/\"" },
+  "durable_objects": { "bindings": [{ "name": "SITE", "class_name": "Site" }] },
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["Site"] }],
+  // The Worker reads the catalog through its assets binding.
+  "assets": { "directory": "./dist/catalog", "binding": "ASSETS", "run_worker_first": true },
+  "secrets": { "required": ["SITE_SECRET"] },
+  "vars": {
+    "SITE_ID": "monpress",
+    "SITE_TITLE": "MonPress",
+    "VISIBILITY": "private"
+  },
+  "limits": { "cpu_ms": 300000 }
+}
