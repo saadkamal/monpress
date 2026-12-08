@@ -1,0 +1,66 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<title>MonPress repository cover</title>
+<style>
+  * { box-sizing: border-box; }
+  html, body { margin: 0; width: 1280px; height: 422px; overflow: hidden; }
+  body { font: 22px Arial, sans-serif; background: #080808; color: #f4f0e9; }
+  .cover {
+    position: relative;
+    width: 100%;
+    height: 100%;
+    isolation: isolate;
+    background: radial-gradient(ellipse at 95% 115%, #272727 0, transparent 64%), #080808;
+  }
+  .grid {
+    position: absolute;
+    inset: 0 0 0 56%;
+    background-image: linear-gradient(#aaaaaa22 1px, transparent 1px), linear-gradient(90deg, #aaaaaa22 1px, transparent 1px);
+    background-size: 30px 30px;
+    mask-image: linear-gradient(90deg, transparent, #000 28%);
+  }
+  .copy { position: absolute; top: 43px; left: 60px; }
+  .name { font: 700 27px Arial; letter-spacing: -1px; color: #e8e6e1; }
+  .glyph { font: 700 30px Georgia; margin-right: 9px; color: #f3bb81; }
+  .title { font: normal 74px/.98 Georgia, serif; letter-spacing: -3.6px; margin: 29px 0 21px; }
+  .subtitle { font: 24px/1.4 Arial; color: #c5c5c5; letter-spacing: -.6px; }
+  .layers { position: absolute; left: 805px; top: 82px; width: 365px; height: 255px; }
+  .layer {
+    position: absolute;
+    left: 22px;
+    width: 284px;
+    height: 108px;
+    border: 1px solid #969696;
+    border-radius: 13px;
+    transform: matrix(.91, -.33, .77, .56, 0, 0);
+    box-shadow: -4px 6px 0 #161616, -6px 8px 0 #8e8e8e;
+  }
+  .a { top: 139px; background: repeating-linear-gradient(90deg, #393939 0 8px, #494949 8px 9px); }
+  .b { top: 82px; background: #888; }
+  .c { top: 26px; background: #deddd8; border-color: #eee; }
+  .c::before {
+    content: 'W';
+    display: grid;
+    place-items: center;
+    font: italic 58px Georgia;
+    color: #414141;
+    position: absolute;
+    inset: 12px 95px;
+    border: 2px solid #737373;
+    border-radius: 50%;
+  }
+  .legend { position: absolute; bottom: 26px; right: 46px; color: #c0c0c0; font: 17px 'Courier New'; letter-spacing: .25px; }
+  .dot { color: #f3bb81; }
+</style>
+<div class="cover">
+  <div class="grid"></div>
+  <div class="copy">
+    <div class="name"><span class="glyph">ⓜ</span> MonPress</div>
+    <div class="title">WordPress on<br>Cloudflare Workers.</div>
+    <div class="subtitle">Real WordPress core. PHP in WebAssembly.<br>One Durable Object per site.</div>
+  </div>
+  <div class="layers"><div class="layer a"></div><div class="layer b"></div><div class="layer c"></div></div>
+  <div class="legend">WordPress <span class="dot">/</span> PHP <span class="dot">/</span> Durable Objects</div>
+</div>
+</html>
