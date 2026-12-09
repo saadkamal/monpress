@@ -22,6 +22,7 @@ jobs:
         with:
           node-version: 24
           cache: npm
+      - run: node --test test/changelog.mjs scripts/check-tagged-release-notes.mjs
       - run: npm ci --ignore-scripts
       - run: node scripts/init-local.mjs
       - run: npm run typecheck

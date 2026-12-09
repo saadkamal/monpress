@@ -9,3 +9,7 @@ List the tests you ran. For a runtime change, include the affected WordPress wor
 ## Compatibility
 
 Note any effects on existing site data, the catalog, supported extensions or deployment settings.
+
+## Release note
+
+<!-- Optional. In one short plain-text paragraph, describe the change for people using MonPress and any upgrade step. Leave this empty to use the PR title. -->

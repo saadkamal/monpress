@@ -1,0 +1,30 @@
+name: Update the public changelog
+on:
+  push:
+    branches: [main]
+  schedule:
+    - cron: '47 6 * * *'
+  workflow_dispatch:
+
+permissions: {}
+
+jobs:
+  changelog:
+    if: github.repository == 'saadkamal/monpress' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+      pull-requests: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - name: Record merged pull requests in CHANGELOG.md
+        run: node scripts/sync-changelog.mjs
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
