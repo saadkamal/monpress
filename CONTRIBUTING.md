@@ -31,6 +31,16 @@ Open a pull request against main. Describe the user-visible result, list the che
 
 Maintainers triage bugs and documentation with labels, ask for missing reproduction details, and mark scoped tasks as good first issues. They check the diff, license provenance and CI before merging. For WordPress, PHP or storage upgrades, also exercise an existing site's data and restore a fresh export. Treat other contributors respectfully and discuss the behavior of the code.
 
+## Write a release note
+
+Give your PR a title that describes what changes for a site owner, operator or contributor. For extra context, put a short paragraph under **Release note** in the PR description. Mention any upgrade step that people need to take. Use plain text; the workflow links the note to your PR.
+
+When **saadkamal** merges a PR into `main`, GitHub Actions publishes that paragraph (or the PR title if the field is empty) under **Unreleased** in the [current GitHub changelog](https://github.com/saadkamal/monpress/blob/changelog/CHANGELOG.md). Contributions from forks follow the same rule. The [website changelog](https://monpress.org/changelog/) reads the published file. The workflow also checks for missing entries daily; maintainers can run **Update the public changelog** manually to catch up sooner.
+
+The `changelog` branch is generated. To revise a published note, copy its line into the matching section in [the source on main](https://github.com/saadkamal/monpress/blob/main/CHANGELOG.md), edit the wording and keep its PR link. Each PR appears once and reviewed wording takes precedence.
+
+To publish a version, open a PR that copies the tested entries from the current GitHub changelog into a new `## X.Y.Z - YYYY-MM-DD` section in the source on `main`. Move any matching curated lines out of **Unreleased** and leave the remaining entries there. After the PR merges, tag the tested commit on `main` as `vX.Y.Z` and push the tag. The release workflow publishes that section as the GitHub Release notes. Ordinary PR merges update **Unreleased**.
+
 ## Maintain WordPress and PHP updates
 
 The daily **Check upstream WordPress and PHP releases** workflow compares the [stable feed](updates/stable.json) with [WordPress.org’s stable versions](https://api.wordpress.org/core/stable-check/1.0/) and the PHP.net release for our supported PHP series. A failed run reports a version difference or an upstream lookup error. To check locally, run `node scripts/check-upstream.ts`. Review a new major or minor PHP series separately for extension and runtime compatibility.

@@ -9,7 +9,7 @@
 
 Created by [Saad Kamal](https://github.com/saadkamal).
 
-**[Try it on MonstarX](https://monstarx.com/projects)** · **[Self-host on Cloudflare](docs/self-hosting.md)** · **[Contribute](CONTRIBUTING.md)**
+**[Try it on MonstarX](https://monstarx.com/projects)** · **[Self-host on Cloudflare](docs/self-hosting.md)** · **[Changelog](https://github.com/saadkamal/monpress/blob/changelog/CHANGELOG.md)** · **[Website changelog](https://monpress.org/changelog/)** · **[Contribute](CONTRIBUTING.md)**
 
 ## Deploy with a coding agent
 
