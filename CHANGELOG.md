@@ -1,0 +1,10 @@
+# MonPress changelog
+
+Changes that Saad Kamal has merged into the public MonPress engine. Entries under **Unreleased** are available on `main`. Read the [website changelog](https://monpress.org/changelog/) or the [self-hosting guide](https://github.com/saadkamal/monpress/blob/main/docs/self-hosting.md).
+
+## Unreleased
+
+- Follow changes on GitHub and monpress.org as soon as the maintainer merges them. Each changelog entry links back to the pull request. ([#11](https://github.com/saadkamal/monpress/pull/11))
+- Install plugins from WordPress.org or a ZIP in wp-admin, then activate, update or delete them. Installed plugins persist across restarts. ([#10](https://github.com/saadkamal/monpress/pull/10))
+- Signed logins now require the named WordPress account to exist. Outbound WordPress HTTP requests apply the configured host and safe-URL checks on the initial request and on every redirect. ([#9](https://github.com/saadkamal/monpress/pull/9))
+- See running and tested WordPress and PHP versions in Dashboard → MonPress Updates. Administrators can dismiss a security notice after reviewing it. The default WordPress catalog now uses 7.2. ([#8](https://github.com/saadkamal/monpress/pull/8))
