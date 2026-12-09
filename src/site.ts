@@ -12,6 +12,9 @@ import { mountPointFor, sha256Hex, type ManifestEntry } from './pack-format.ts'
 import { PackStore } from './pack-store.ts'
 import { LoadedFiles, mountPack, type EmscriptenFS, type LazyStats, type MemfsNode } from './lazy-fs.ts'
 import { StaticIndex, staticType } from './static-files.ts'
+import pluginPermission from './php/plugin-permission.php'
+import { AdminPlugins, pluginAdminOperation, type PluginAdminOperation } from './admin-plugins.ts'
+import installPlugin from './mu-plugins/monpress-plugin-installs.php'
 import { FileStore } from './file-store.ts'
 import { createPhpRuntime, phpHeapTop, PHP_ENV_DEFAULTS, PHP_VERSION } from './php-runtime.ts'
 import { PHP_RELEASE } from './php-release.ts'
@@ -23,6 +26,9 @@ import { mailPayload } from './mail.ts'
 import { httpTarget, resolveHttpHost } from './http-target.ts'
 import { outboundBody } from './outbound-body.ts'
 import httpPlugin from './mu-plugins/monpress-http.php'
+import sqlitePlugin from './mu-plugins/monpress-sqlite.php'
+import sitemapRedirect from './php/sitemap-redirect.php'
+import offloadMediaPlugin from './mu-plugins/monpress-offload-media.php'
 import platformPlugin from './mu-plugins/monpress-platform.php'
 import updatesPlugin from './mu-plugins/monpress-updates.php'
 import exportLibrary from './php/export.php'
@@ -132,6 +138,9 @@ export class Site extends DurableObject<Env> {
   private booting: Promise<PHPRequestHandler> | null = null
   private FS: EmscriptenFS | null = null
   private wasmMemory: { buffer: ArrayBuffer; heapTop: () => number | null } | null = null
+  private plugins: AdminPlugins | null = null
+  private pluginAdmin: PluginAdminOperation | null = null
+  private restorePluginFiles = false
   private store: FileStore | null = null
   private queue: Promise<unknown> = Promise.resolve()
   private logins = new Map<string, PendingLogin>()
@@ -233,13 +242,15 @@ export class Site extends DurableObject<Env> {
       phpVersion: PHP_VERSION,
       siteUrl: this.siteUrl(),
       cookieStore: false,
+      createFiles: { 'internal/shared/mu-plugins/sitemap-redirect.php': sitemapRedirect },
       maxPhpInstances: 1,
       phpIniEntries: phpIniEntries(this.env.PHP_INI),
       wordpressInstallMode: 'do-not-attempt-installing',
       sqliteIntegrationPluginZip: new File([sqliteZip.slice().buffer as ArrayBuffer], 'sqlite-database-integration.zip'),
       constants: {
         ...salts,
-        // Code changes come through the catalog and the control panel, never through files a request writes.
+        // The dedicated installer opts only plugin capabilities into file changes. Core and themes stay operator-managed.
+        FS_METHOD: 'direct',
         DISALLOW_FILE_EDIT: true,
         DISALLOW_FILE_MODS: true,
         AUTOMATIC_UPDATER_DISABLED: true,
@@ -274,9 +285,13 @@ export class Site extends DurableObject<Env> {
             }
           }
           this.mountProjectCode(FS)
+          this.plugins = new AdminPlugins(FS, this.packs, this.loadedFiles)
           FS.mkdirTree(`${DOCROOT}/wp-content/mu-plugins`)
           FS.writeFile(`${DOCROOT}/wp-content/mu-plugins/monpress-http.php`, httpPlugin)
+          FS.writeFile(`${DOCROOT}/wp-content/mu-plugins/monpress-sqlite.php`, sqlitePlugin)
+          FS.writeFile(`${DOCROOT}/wp-content/mu-plugins/monpress-offload-media.php`, offloadMediaPlugin)
           FS.writeFile(`${DOCROOT}/wp-content/mu-plugins/monpress-platform.php`, platformPlugin)
+          FS.writeFile(`${DOCROOT}/wp-content/mu-plugins/monpress-plugin-installs.php`, installPlugin)
           FS.writeFile(`${DOCROOT}/wp-content/mu-plugins/monpress-updates.php`, updatesPlugin)
           // Outside the document root: only the control plane's export runs it.
           FS.mkdirTree('/internal/monpress')
@@ -373,6 +388,17 @@ export class Site extends DurableObject<Env> {
         return JSON.stringify(await resolveHttpHost(String(message.host)))
       case 'monpress.http':
         return JSON.stringify(await this.outbound(message as never))
+      case 'monpress.installed-plugins':
+        return JSON.stringify(this.plugins?.installed() ?? [])
+      case 'monpress.plugin-change':
+        if (!this.pluginAdmin || !this.plugins) return JSON.stringify({ error: 'Use the WordPress plugin administration screen.' })
+        try {
+          this.plugins.change(this.pluginAdmin, String(message.action), String(message.slug), String(message.source), String(message.previous))
+          return JSON.stringify({ ok: true })
+        } catch (error) {
+          if (message.action === 'save' || message.action === 'delete') this.restorePluginFiles = true
+          return JSON.stringify({ error: error instanceof Error ? error.message : 'Could not save the plugin.' })
+        }
       case 'monpress.cron':
         this.nextCron = Number(message.next) || 0
         return '{}'
@@ -458,9 +484,30 @@ export class Site extends DurableObject<Env> {
     request.headers.forEach((value, name) => {
       headers[name] = value
     })
-    const response = await handler.request({ url: request.url, method: request.method as never, headers, body })
-    this.store!.persist()
-    return response
+    // Authenticate the outer HTTP request independently of the PHP-to-host message. Frontend PHP
+    // and unrelated admin-ajax actions cannot promote executable files into the durable code store.
+    const operation = await pluginAdminOperation(request, body)
+    if (operation) {
+      const php = await handler.getPrimaryPhp()
+      const permission = await php.run({ code: pluginPermission, headers: { cookie: request.headers.get('cookie') ?? '' }, env: {
+        DOCUMENT_ROOT: DOCROOT, HTTP_HOST: new URL(this.siteUrl()).host, HTTPS: this.siteUrl().startsWith('https:') ? 'on' : '',
+        MONPRESS_ADMIN_CAP: operation.capability,
+        MONPRESS_ADMIN_NONCE: operation.nonce, MONPRESS_ADMIN_ACTION: operation.nonceAction,
+      } })
+      this.pluginAdmin = permission.exitCode === 0 && permission.text === 'allowed' ? operation : null
+    }
+    try {
+      const response = await handler.request({ url: request.url, method: request.method as never, headers, body })
+      this.store!.persist()
+      return response
+    } finally {
+      this.pluginAdmin = null
+      this.plugins?.endRequest()
+      if (this.restorePluginFiles) {
+        this.restorePluginFiles = false
+        this.reset()
+      }
+    }
   }
 
   private afterRequest() {
@@ -517,7 +564,19 @@ export class Site extends DurableObject<Env> {
   }
 
   private async serveWordPress(request: Request): Promise<Response> {
-    const body = ['GET', 'HEAD'].includes(request.method) ? undefined : new Uint8Array(await request.arrayBuffer())
+    let body: Uint8Array | undefined
+    if (!['GET', 'HEAD'].includes(request.method)) {
+      const url = new URL(request.url)
+      if (url.pathname === '/wp-admin/update.php' && url.searchParams.get('action') === 'upload-plugin') {
+        // A 16 MiB archive plus room for the ordinary multipart fields.
+        const limit = 17 * 1024 * 1024
+        if (Number(request.headers.get('content-length')) > limit) return new Response('Plugin upload is too large.', { status: 413 })
+        body = await outboundBody(new Response(request.body), limit + 1)
+        if (body.length > limit) return new Response('Plugin upload is too large.', { status: 413 })
+      } else {
+        body = new Uint8Array(await request.arrayBuffer())
+      }
+    }
     const response = await this.exclusive(() => this.phpRequest(request, body))
     this.afterRequest()
     const headers = new Headers()
@@ -535,6 +594,18 @@ export class Site extends DurableObject<Env> {
     await this.exclusive(() => this.boot())
     const fromPack = this.staticIndex.response(url.pathname, method)
     if (fromPack) return fromPack
+    // A deleted plugin asset must not fall through to WordPress's permalink guessing.
+    if (url.pathname.startsWith('/wp-content/plugins/')) {
+      let path: string
+      try {
+        path = decodeURIComponent(url.pathname)
+      } catch {
+        return new Response('Not found', { status: 404 })
+      }
+      if (path.split('/').includes('..') || !this.FS!.analyzePath(DOCROOT + path).exists) {
+        return new Response('Not found', { status: 404, headers: { 'cache-control': 'no-store' } })
+      }
+    }
     if (url.pathname.startsWith('/wp-content/uploads/')) {
       let path: string
       try {
@@ -634,6 +705,7 @@ export class Site extends DurableObject<Env> {
         for (const file of files) {
           const path = projectCodePath(file.path)
           if (!path) throw new Error(`Not a theme or plugin path: ${file.path}`)
+          if (path.startsWith('plugins/')) this.plugins!.protectOperatorCode(path.split('/')[1])
           const bytes = b64.decode(file.data)
           this.sql.exec('INSERT OR REPLACE INTO mp_code (path, data) VALUES (?, ?)', path, bytes)
           const full = `${DOCROOT}/wp-content/${path}`
@@ -648,6 +720,7 @@ export class Site extends DurableObject<Env> {
         for (const raw of paths) {
           const path = projectCodePath(raw)
           if (!path) throw new Error(`Not a theme or plugin path: ${raw}`)
+          if (path.startsWith('plugins/') && this.packs.has('wp-admin/' + path.split('/')[1])) throw new Error('This plugin is managed in wp-admin.')
           this.sql.exec('DELETE FROM mp_code WHERE path = ?', path)
           const full = `${DOCROOT}/wp-content/${path}`
           if (this.FS!.analyzePath(full).exists) this.FS!.unlink(full)
@@ -703,6 +776,7 @@ export class Site extends DurableObject<Env> {
     this.booting = null
     this.FS = null
     this.store = null
+    this.plugins = null
     this.wasmMemory = null
   }
 }

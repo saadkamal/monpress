@@ -15,7 +15,9 @@ import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { signToken } from '../src/tokens.ts'
 import { PHP_RELEASE } from '../src/php-release.ts'
+import { testPluginInstaller } from './admin-plugins.ts'
 import { testUpdateScreen } from './admin-updates.ts'
+import { testSitemapAndSqlite } from './sitemap-and-sqlite.ts'
 
 const PORT = Number(process.env.MONPRESS_TEST_PORT || 8791)
 const BASE = `http://localhost:${PORT}`
@@ -103,6 +105,12 @@ async function main() {
 
     const policy = await ops({ op: 'php', code: readFileSync(new FileURL('./fixtures/http-policy.php', import.meta.url), 'utf8') })
     check('WordPress HTTP policy and credentials are applied at each hop', policy.body.exitCode === 0 && policy.body.text === 'ok', policy.body.errors)
+
+    await testSitemapAndSqlite(BASE, ops)
+    check('plugins can own the public sitemap and read a SQLite write chunk size', true)
+
+    const offload = await ops({ op: 'php', code: readFileSync(new FileURL('./fixtures/offload-media.php', import.meta.url), 'utf8') })
+    check('S3 preserves signed bytes, reports service errors, and refuses insecure redirects', offload.body.exitCode === 0 && offload.body.text === 'ok', offload.body.errors)
 
     // Scheduled events run when the site is woken for them: an event already due is run (and so unscheduled), and the
     // next wake is in the future. Before 20 November 2026 nothing ever ran, and every site was woken every 30 s.
@@ -199,6 +207,15 @@ async function main() {
     }
     const owner = await login()
     check('an owner link opens private wp-admin and grants preview', owner.response.status === 200 && title(await owner.response.text()).startsWith('Dashboard') && owner.headers.cookie.includes('monpress_preview='))
+    const member = await ops({ op: 'php', code: `<?php require_once '/wordpress/wp-load.php'; echo wp_insert_user(['user_login' => 'site-member', 'user_pass' => wp_generate_password(), 'role' => 'subscriber']);` })
+    check('the named subscriber fixture exists', member.status === 200 && Number(member.body.text) > 0)
+    const subscriber = await login('site-member')
+    await subscriber.response.text()
+    const profile = await fetch(`${BASE}/wp-admin/profile.php`, { headers: subscriber.headers })
+    check('a named sign-in opens the requested subscriber profile', subscriber.response.status === 200 && profile.status === 200 && /<input[^>]*id="user_login"[^>]*value="site-member"/.test(await profile.text()))
+    const settings = await fetch(`${BASE}/wp-admin/options-general.php`, { headers: subscriber.headers })
+    check('the signed-in subscriber retains their WordPress role', settings.status === 403, String(settings.status))
+    await settings.text()
     const preview = await signToken(SECRET, { p: 'preview', s: SITE, exp: Math.floor(Date.now() / 1000) + 120 })
     const shown = await fetch(`${BASE}/`, { headers: { cookie: `monpress_preview=${preview}` } })
     check('a preview cookie shows the private site', shown.status === 200 && title(await shown.text()) === 'MonPress', String(shown.status))
@@ -217,6 +234,10 @@ async function main() {
     check('"Coming soon" tells a page it is framed in that the site is private', framed.includes("postMessage({ monpress: 'private' }"))
     const forgedLink = await fetch(`${BASE}/?monpress_preview=${encodeURIComponent(await signToken('another-secret', { p: 'preview', s: SITE, exp: Math.floor(Date.now() / 1000) + 120 }))}`, { redirect: 'manual' })
     check('a forged preview link sets no cookie', forgedLink.status === 302 && !forgedLink.headers.getSetCookie().some((line) => line.startsWith('monpress_preview=')), String(forgedLink.status))
+    await testPluginInstaller(BASE, login, async () => {
+      await stop(server)
+      server = await start({ VISIBILITY: 'private' })
+    })
     await testUpdateScreen(BASE, ops, login, async (mode) => {
       await stop(server)
       server = await start({ MONPRESS_UPDATE_CHECKS: mode })

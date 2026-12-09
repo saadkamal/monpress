@@ -77,6 +77,12 @@ verify_http($calls[1]['url'] === $a . '/next' && isset($same['authorization'], $
 verify_http('POST' === $calls[1]['method'] && base64_encode('msg') === $calls[1]['body'], '307 preserves method and body');
 verify_http(['accept' => 'text/plain'] === $other && 'GET' === $calls[2]['method'] && null === $calls[2]['body'], 'cross-origin credentials and 303');
 
+[$status, $calls] = fixture_http($a, [], ['method' => 'POST', 'body' => ['name' => 'DX Blog']]);
+$form_headers = array_change_key_case((array) $calls[0]['headers']);
+verify_http($form_headers['content-type'] === 'application/x-www-form-urlencoded; charset=UTF-8' && base64_decode($calls[0]['body']) === 'name=DX+Blog', 'form data declares its encoding');
+[$status, $calls] = fixture_http($a, [], ['method' => 'POST', 'body' => ['name' => 'DX'], 'headers' => ['cOnTeNt-TyPe' => 'text/plain']]);
+verify_http(array_change_key_case((array) $calls[0]['headers'])['content-type'] === 'text/plain', 'form data respects explicit content type');
+
 foreach ([0, 1] as $limit) {
     [$status, $calls] = fixture_http($a, [$redirect('/two'), $redirect('/three')], ['redirection' => $limit]);
     verify_http(count($calls) === $limit + 1 && ($limit ? 'http_request_failed' : 302) === $status, 'redirect limit');
