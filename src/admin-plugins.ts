@@ -18,9 +18,10 @@ export interface PluginAdminOperation {
 }
 
 /** Match core's management controllers. The host verifies the same session, nonce, capability and target. */
-export async function pluginAdminOperation(request: Request, body?: Uint8Array): Promise<PluginAdminOperation | null> {
+export async function pluginAdminOperation(request: Request, body?: Uint8Array, sitePath?: string): Promise<PluginAdminOperation | null> {
   const url = new URL(request.url)
-  if (!request.headers.has('cookie') || !['/wp-admin/update.php', '/wp-admin/plugins.php', '/wp-admin/admin-ajax.php'].includes(url.pathname)) return null
+  const pathname = sitePath ?? url.pathname
+  if (!request.headers.has('cookie') || !['/wp-admin/update.php', '/wp-admin/plugins.php', '/wp-admin/admin-ajax.php'].includes(pathname)) return null
   const type = request.headers.get('content-type') ?? ''
   const params = new URLSearchParams(url.search)
   if (body && type.startsWith('application/x-www-form-urlencoded')) {
@@ -37,13 +38,13 @@ export async function pluginAdminOperation(request: Request, body?: Uint8Array):
   const nonce = params.get('_ajax_nonce') || params.get('_wpnonce')
   if (!nonce) return null
   const target = (name: string) => (params.get(name) ?? '').split('/')[0]
-  if (url.pathname === '/wp-admin/admin-ajax.php') {
+  if (pathname === '/wp-admin/admin-ajax.php') {
     if (action === 'install-plugin') return { kind: 'install', capability: 'install_plugins', nonceAction: 'updates', nonce, slugs: [target('slug')] }
     if (action === 'update-plugin') return { kind: 'update', capability: 'update_plugins', nonceAction: 'updates', nonce, slugs: [target('plugin')] }
     if (action === 'delete-plugin') return { kind: 'delete', capability: 'delete_plugins', nonceAction: 'updates', nonce, slugs: [target('plugin')] }
     return null
   }
-  if (url.pathname === '/wp-admin/plugins.php') {
+  if (pathname === '/wp-admin/plugins.php') {
     if (action !== 'delete-selected' && params.get('action2') !== 'delete-selected') return null
     const slugs = [...params].filter(([key]) => /^checked\[\d*\]$/.test(key)).map(([, value]) => value.split('/')[0])
     return { kind: 'delete', capability: 'delete_plugins', nonceAction: 'bulk-plugins', nonce, slugs }

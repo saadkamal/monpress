@@ -28,7 +28,7 @@ The reference setup uses one Worker, one SQLite-backed Durable Object and Worker
    npx wrangler deploy --config wrangler.jsonc --secrets-file .env.production
    ```
 
-4. Set `SITE_URL` under `vars` to the HTTPS origin Wrangler assigned to your site, then deploy the same configuration again. Generate your admin link locally using that exact address. If you changed `SITE_ID`, supply the same value here:
+4. Before opening the site for the first time, set `SITE_URL` under `vars` to the public HTTPS address WordPress will use, then deploy the configuration again. For a new site at the Worker root, use the address Wrangler assigned. For a blog that shares a hostname with an existing site, see [Install under a subdirectory](#install-under-a-subdirectory). Use the same `SITE_URL` and `SITE_ID` when you generate the admin link.
 
    ```sh
    SITE_URL=https://YOUR-WORKER.YOUR-SUBDOMAIN.workers.dev SITE_ID=monpress node --env-file=.env.production scripts/admin-link.ts
@@ -37,6 +37,24 @@ The reference setup uses one Worker, one SQLite-backed Durable Object and Worker
 5. Set `VISIBILITY` to `public` in the Worker configuration and redeploy when ready. Set it to `private` and redeploy to restrict access again. Keep the same secret and Worker identity on upgrades.
 
 The MonstarX hosted service uses an R2 catalog and provisions sites in Workers for Platforms. This single-site configuration uses the static assets binding instead. Other hosts would need equivalents for Durable Object storage, alarms, the catalog and the Worker runtime. The bundled WordPress export is the supported route to a conventional PHP/MySQL host.
+
+## Install under a subdirectory
+
+To install at `https://www.example.com/dx/`, set `SITE_URL` to `https://www.example.com/dx` in the Worker's `vars` before opening the new site. WordPress installs at that address on the first visit. Its dashboard is at `/dx/wp-admin/`, and posts, media and sitemaps use the same prefix. Nested paths such as `/team/blog/` also work. Choose installation directory names that do not need URL encoding, such as `team-blog`. Supply the public address, including the prefix, to both owner commands.
+
+```sh
+SITE_URL=https://www.example.com/dx SITE_ID=monpress node --env-file=.env.production scripts/admin-link.ts
+SITE_URL=https://www.example.com/dx SITE_ID=monpress node --env-file=.env.production scripts/export.ts backup.zip
+```
+
+Use the routing setup for your existing front end.
+
+- **Cloudflare-proxied hostname.** Bind the [Worker route](https://developers.cloudflare.com/workers/configuration/routing/routes/) `www.example.com/dx/*`. Redirect the exact path `/dx` to `/dx/` on the front end, preserving the query string.
+- **Existing CloudFront distribution.** Point [cache behaviors](https://docs.aws.amazon.com/AmazonCloudFront/latest/DeveloperGuide/DownloadDistValuesCacheBehavior.html) for `/dx` and `/dx/*` at the HTTPS Worker origin. Keep the origin path empty so CloudFront forwards `/dx/...` once. Use the Worker's hostname for the origin `Host` header and the public address for `SITE_URL`. The distribution's default behavior continues to serve the rest of the site. [CloudFront origin request policies](https://docs.aws.amazon.com/AmazonCloudFront/latest/DeveloperGuide/using-managed-origin-request-policies.html)
+
+Start with CDN caching disabled for these paths. Allow the HTTP methods used by WordPress and forward query strings, WordPress cookies and the `Authorization` header used by the export command. Verify the public article URL, its canonical link, signed admin login, media and sitemap through your actual distribution before switching traffic. To move an existing installation, also update the WordPress URLs and migrate links stored in posts and plugin tables as part of the move.
+
+For a local trial on a fresh site, add `SITE_URL=http://127.0.0.1:8787/dx` to the `.dev.vars` created by `scripts/init-local.mjs`. Both `npm run dev` and `npm run admin-link` use that file.
 
 ## Development checks
 
