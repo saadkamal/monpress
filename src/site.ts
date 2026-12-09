@@ -21,6 +21,7 @@ import { PHP_RELEASE } from './php-release.ts'
 import { phpIniEntries } from './php-ini.ts'
 import { signToken, verifyToken, wordpressSalts } from './tokens.ts'
 import { previewCookie } from './cookies.ts'
+import { siteBaseUrl, sitePathname } from './site-url.ts'
 import { defaultAdminEmail, projectCodePath } from './paths.ts'
 import { mailPayload } from './mail.ts'
 import { httpTarget, resolveHttpHost } from './http-target.ts'
@@ -45,7 +46,7 @@ export interface Env {
   ASSETS?: Fetcher
   SITE_ID: string
   SITE_SECRET: string
-  /** The address WordPress knows itself by. Defaults to the request's origin. */
+  /** The public WordPress URL including its installation path. Defaults to the request's origin. */
   SITE_URL?: string
   SITE_TITLE?: string
   SITE_LANGUAGE?: string
@@ -212,8 +213,8 @@ export class Site extends DurableObject<Env> {
 
   // ---------------------------------------------------------------- boot
 
-  private siteUrl(): string {
-    return (this.env.SITE_URL || this.origin).replace(/\/+$/, '')
+  private siteBase(): URL {
+    return siteBaseUrl(this.env.SITE_URL || this.origin)
   }
 
   private boot(): Promise<PHPRequestHandler> {
@@ -240,7 +241,7 @@ export class Site extends DurableObject<Env> {
     const handler = await bootWordPressAndRequestHandler({
       createPhpRuntime: () => createPhpRuntime(phpEnv),
       phpVersion: PHP_VERSION,
-      siteUrl: this.siteUrl(),
+      siteUrl: this.siteBase().href.slice(0, -1),
       cookieStore: false,
       createFiles: { 'internal/shared/mu-plugins/sitemap-redirect.php': sitemapRedirect },
       maxPhpInstances: 1,
@@ -321,13 +322,13 @@ export class Site extends DurableObject<Env> {
       admin_password: randomToken(24),
       admin_password2: '',
       pw_weak: '1',
-      admin_email: this.env.ADMIN_EMAIL || defaultAdminEmail(this.siteUrl()),
+      admin_email: this.env.ADMIN_EMAIL || defaultAdminEmail(this.siteBase().href),
       blog_public: this.env.VISIBILITY === 'public' ? '1' : '0',
       Submit: 'Install WordPress',
     })
     form.set('admin_password2', form.get('admin_password')!)
     const response = await handler.request({
-      url: `${this.siteUrl()}/wp-admin/install.php?step=2`,
+      url: new URL('wp-admin/install.php?step=2', this.siteBase()).href,
       method: 'POST',
       headers: { 'content-type': 'application/x-www-form-urlencoded' },
       body: textEncoder.encode(form.toString()),
@@ -369,7 +370,8 @@ export class Site extends DurableObject<Env> {
     // During boot (the installer) the handler is passed in: waiting on boot() there would wait on itself.
     const handler = booted ?? (await this.boot())
     const php = await handler.getPrimaryPhp()
-    return php.run({ code, env: { DOCUMENT_ROOT: DOCROOT, HTTP_HOST: new URL(this.siteUrl()).host, SERVER_NAME: new URL(this.siteUrl()).hostname, HTTPS: this.siteUrl().startsWith('https:') ? 'on' : '' } })
+    const site = this.siteBase()
+    return php.run({ code, env: { DOCUMENT_ROOT: DOCROOT, HTTP_HOST: site.host, SERVER_NAME: site.hostname, HTTPS: site.protocol === 'https:' ? 'on' : '' } })
   }
 
   // ---------------------------------------------------------------- PHP → host
@@ -420,8 +422,9 @@ export class Site extends DurableObject<Env> {
       const canonical = httpTarget(message.url)
       if (!canonical) return { error: 'A valid HTTP URL is required.' }
       const target = new URL(canonical.url)
-      const self = new URL(this.siteUrl())
+      const self = this.siteBase()
       if (target.host === self.host || target.hostname === 'localhost' || target.hostname === '127.0.0.1') {
+        if (sitePathname(target.pathname, self) === null) return { error: 'Local callbacks must be within this WordPress installation.' }
         // The site asking itself. Its one PHP process is busy with this request, so a request that does not wait for
         // its answer (WP-Cron's spawn, background jobs) runs right after it; one that waits cannot be answered.
         if (!message.blocking) {
@@ -479,17 +482,25 @@ export class Site extends DurableObject<Env> {
   // ---------------------------------------------------------------- requests
 
   private async phpRequest(request: Request, body?: Uint8Array) {
+    const site = this.siteBase()
+    const requested = new URL(request.url)
+    const pathname = sitePathname(requested.pathname, site)
+    if (pathname === null) throw new Error('Request is outside this WordPress installation.')
+    // Playground uses the full public path for REQUEST_URI and strips the configured mount for filesystem lookup.
+    const publicUrl = new URL(site)
+    publicUrl.pathname = requested.pathname
+    publicUrl.search = requested.search
     const handler = await this.boot()
     const headers: Record<string, string> = {}
     request.headers.forEach((value, name) => {
       headers[name] = value
     })
+    headers.host = site.host
     // Authenticate the outer HTTP request independently of the PHP-to-host message. Frontend PHP
     // and unrelated admin-ajax actions cannot promote executable files into the durable code store.
-    const operation = await pluginAdminOperation(request, body)
+    const operation = await pluginAdminOperation(request, body, pathname)
     if (operation) {
       const php = await handler.getPrimaryPhp()
-      const site = new URL(this.siteUrl())
       // WordPress selects its admin cookie from $_SERVER['HTTPS']. Match the ordinary request handler.
       const permission = await php.run({
         code: pluginPermission,
@@ -504,7 +515,7 @@ export class Site extends DurableObject<Env> {
       this.pluginAdmin = permission.exitCode === 0 && permission.text === 'allowed' ? operation : null
     }
     try {
-      const response = await handler.request({ url: request.url, method: request.method as never, headers, body })
+      const response = await handler.request({ url: publicUrl.href, method: request.method as never, headers, body })
       this.store!.persist()
       return response
     } finally {
@@ -547,7 +558,7 @@ export class Site extends DurableObject<Env> {
    */
   private async runCron() {
     await this.exclusive(async () => {
-      await this.phpRequest(new Request(`${this.siteUrl()}/wp-cron.php`))
+      await this.phpRequest(new Request(new URL('wp-cron.php', this.siteBase())))
     })
     this.cronRanAt = Date.now()
     this.afterRequest()
@@ -561,20 +572,22 @@ export class Site extends DurableObject<Env> {
     cloudflareClock(this.env.MONPRESS_CLOUDFLARE_CLOCK)
     const url = new URL(request.url)
     this.origin ||= url.origin
-    if (url.pathname === '/_monpress/login') return this.login(request, url)
-    if (url.pathname === '/_monpress/ops') return this.ops(request)
+    const pathname = sitePathname(url.pathname, this.siteBase())
+    if (pathname === null) return new Response('Not found', { status: 404 })
+    if (pathname === '/_monpress/login') return this.login(request, url)
+    if (pathname === '/_monpress/ops') return this.ops(request)
     if (request.method === 'GET' || request.method === 'HEAD') {
-      const direct = await this.direct(url, request.method)
+      const direct = await this.direct(pathname, request.method)
       if (direct) return direct
     }
-    return this.serveWordPress(request)
+    return this.serveWordPress(request, pathname)
   }
 
-  private async serveWordPress(request: Request): Promise<Response> {
+  private async serveWordPress(request: Request, pathname: string): Promise<Response> {
     let body: Uint8Array | undefined
     if (!['GET', 'HEAD'].includes(request.method)) {
       const url = new URL(request.url)
-      if (url.pathname === '/wp-admin/update.php' && url.searchParams.get('action') === 'upload-plugin') {
+      if (pathname === '/wp-admin/update.php' && url.searchParams.get('action') === 'upload-plugin') {
         // A 16 MiB archive plus room for the ordinary multipart fields.
         const limit = 17 * 1024 * 1024
         if (Number(request.headers.get('content-length')) > limit) return new Response('Plugin upload is too large.', { status: 413 })
@@ -596,16 +609,16 @@ export class Site extends DurableObject<Env> {
    * Stylesheets, scripts, images and fonts from the packs, and uploads from storage, answered without PHP and without
    * loading them into PHP's filesystem.
    */
-  private async direct(url: URL, method: string): Promise<Response | null> {
-    if (!staticType(url.pathname)) return null
+  private async direct(pathname: string, method: string): Promise<Response | null> {
+    if (!staticType(pathname)) return null
     await this.exclusive(() => this.boot())
-    const fromPack = this.staticIndex.response(url.pathname, method)
+    const fromPack = this.staticIndex.response(pathname, method)
     if (fromPack) return fromPack
     // A deleted plugin asset must not fall through to WordPress's permalink guessing.
-    if (url.pathname.startsWith('/wp-content/plugins/')) {
+    if (pathname.startsWith('/wp-content/plugins/')) {
       let path: string
       try {
-        path = decodeURIComponent(url.pathname)
+        path = decodeURIComponent(pathname)
       } catch {
         return new Response('Not found', { status: 404 })
       }
@@ -613,10 +626,10 @@ export class Site extends DurableObject<Env> {
         return new Response('Not found', { status: 404, headers: { 'cache-control': 'no-store' } })
       }
     }
-    if (url.pathname.startsWith('/wp-content/uploads/')) {
+    if (pathname.startsWith('/wp-content/uploads/')) {
       let path: string
       try {
-        path = decodeURIComponent(url.pathname)
+        path = decodeURIComponent(pathname)
       } catch {
         return null
       }
@@ -637,11 +650,17 @@ export class Site extends DurableObject<Env> {
     await this.exclusive(() => this.boot())
     const code = randomToken(18)
     const preview = await signToken(this.env.SITE_SECRET, { p: 'preview', s: this.env.SITE_ID, exp: Math.floor(Date.now() / 1000) + 7 * 86400, n: randomToken(6) })
-    this.logins.set(code, { user: claims.u, redirect: claims.r, previewCookie: previewCookie(preview, url.protocol === 'https:'), expires: Date.now() + 60_000 })
+    const base = this.siteBase()
+    let redirect = claims.r
+    if (redirect && base.pathname !== '/') {
+      const destination = URL.canParse(redirect, base) ? new URL(redirect, base) : null
+      redirect = destination?.origin === base.origin && sitePathname(destination.pathname, base) !== null ? destination.href : undefined
+    }
+    this.logins.set(code, { user: claims.u, redirect, previewCookie: previewCookie(preview, base.protocol === 'https:', undefined, base.pathname), expires: Date.now() + 60_000 })
     try {
-      const callback = new URL('/', url)
+      const callback = new URL(base)
       callback.searchParams.set('monpress_login', code)
-      const response = await this.serveWordPress(new Request(callback, { headers: request.headers }))
+      const response = await this.serveWordPress(new Request(callback, { headers: request.headers }), '/')
       response.headers.set('cache-control', 'no-store')
       response.headers.set('referrer-policy', 'no-referrer')
       return response
@@ -767,7 +786,7 @@ export class Site extends DurableObject<Env> {
     }
     const bytes = this.FS!.readFile(zipPath)
     this.FS!.unlink(zipPath)
-    const slug = new URL(this.siteUrl()).hostname.replace(/[^a-z0-9.-]/gi, '-')
+    const slug = this.siteBase().hostname.replace(/[^a-z0-9.-]/gi, '-')
     return new Response(bytes, {
       headers: {
         'content-type': 'application/zip',

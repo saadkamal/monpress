@@ -1,4 +1,6 @@
-/** Cookie helpers shared by the front Worker and the site. No runtime imports, so they can be unit-tested. */
+/** Cookie and preview-link helpers shared by the front Worker and the site. */
+
+import { sitePathname } from './site-url.ts'
 
 export function cookieValue(request: Request, name: string): string | null {
   for (const part of (request.headers.get('cookie') ?? '').split(/;\s*/)) {
@@ -22,8 +24,8 @@ export function frameSafeCookie(line: string): string {
 }
 
 /** The cookie that lets the owner see a site that is not public yet. */
-export function previewCookie(token: string, secure: boolean, maxAgeSeconds = 7 * 86400): string {
-  return `monpress_preview=${token}; Path=/; HttpOnly; Max-Age=${maxAgeSeconds}; ${secure ? 'Secure; SameSite=None; Partitioned' : 'SameSite=Lax'}`
+export function previewCookie(token: string, secure: boolean, maxAgeSeconds = 7 * 86400, path = '/'): string {
+  return `monpress_preview=${token}; Path=${path}; HttpOnly; Max-Age=${maxAgeSeconds}; ${secure ? 'Secure; SameSite=None; Partitioned' : 'SameSite=Lax'}`
 }
 
 /** Where a preview link starts: `/_monpress/preview/<token>`, followed by the page to open. */
@@ -39,9 +41,11 @@ export const PREVIEW_LINK_PREFIX = '/_monpress/preview/'
  * In the older form a page added after the token (`?monpress_preview=<token>/about/`) is taken as that page: a token
  * never contains a slash (base64url and a dot).
  */
-export function previewLink(url: URL): { token: string; location: string } | null {
-  if (url.pathname.startsWith(PREVIEW_LINK_PREFIX)) {
-    const rest = url.pathname.slice(PREVIEW_LINK_PREFIX.length)
+export function previewLink(url: URL, base = new URL(url.origin)): { token: string; location: string } | null {
+  const pathname = sitePathname(url.pathname, base)
+  if (pathname === null) return null
+  if (pathname.startsWith(PREVIEW_LINK_PREFIX)) {
+    const rest = pathname.slice(PREVIEW_LINK_PREFIX.length)
     const slash = rest.indexOf('/')
     let token = slash < 0 ? rest : rest.slice(0, slash)
     try {
@@ -49,7 +53,7 @@ export function previewLink(url: URL): { token: string; location: string } | nul
     } catch {
       // Not a token, so it sets no cookie; the visitor still lands on the page.
     }
-    return { token, location: sameSitePath(slash < 0 ? '/' : rest.slice(slash)) + url.search }
+    return { token, location: previewPath(slash < 0 ? '/' : rest.slice(slash), base) + url.search }
   }
   const offered = url.searchParams.get('monpress_preview')
   if (offered === null) return null
@@ -57,11 +61,13 @@ export function previewLink(url: URL): { token: string; location: string } | nul
   const token = slash < 0 ? offered : offered.slice(0, slash)
   const rest = new URL(url.href)
   rest.searchParams.delete('monpress_preview')
-  const page = slash < 0 ? rest.pathname : offered.slice(slash)
-  return { token, location: sameSitePath(page) + rest.search }
+  const page = slash < 0 ? pathname : offered.slice(slash)
+  return { token, location: previewPath(page, base) + rest.search }
 }
 
-/** A path on this site: `//elsewhere.example` (or `/\\elsewhere`) would send the visitor to another site. */
-function sameSitePath(path: string): string {
-  return path.replace(/^[/\\]+/, '/')
+/** Normalize the appended page as a pathname; a preview must always land inside this installation. */
+function previewPath(page: string, base: URL): string {
+  const target = new URL(base.href)
+  target.pathname = base.pathname + page.replace(/^[/\\]+/, '')
+  return sitePathname(target.pathname, base) === null ? base.pathname : target.pathname
 }

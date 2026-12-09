@@ -72,6 +72,8 @@ restrictions at egress, including on self-hosted development networks.
 
 ## The control-plane API
 
+The endpoints below are relative to the WordPress install. For instance, a site at `https://example.com/dx` uses `https://example.com/dx/_monpress/ops` and `https://example.com/dx/_monpress/login`. Its wp-admin dashboard is `/dx/wp-admin/`.
+
 Everything a control panel does goes through `POST /_monpress/ops` with `Authorization: Bearer <ops token>`, a token
 signed with the site's secret (`src/tokens.ts`):
 
@@ -99,7 +101,7 @@ happening instead of showing it.
 | Variable | |
 | --- | --- |
 | `SITE_ID`, `SITE_SECRET` | The site's identity and the secret its tokens and WordPress salts derive from |
-| `SITE_URL` | The address WordPress knows itself by |
+| `SITE_URL` | The public WordPress address, including an optional installation path such as `https://example.com/dx` |
 | `SITE_TITLE`, `SITE_LANGUAGE`, `ADMIN_EMAIL`, `ADMIN_USER` | Used by the installer on the first visit |
 | `VISIBILITY` | `public` once published; otherwise only people with a preview cookie see the site |
 | `MAIL_URL`, `MAIL_TOKEN` | Where email goes |

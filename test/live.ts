@@ -18,6 +18,7 @@ import { signToken } from '../src/tokens.ts'
 import { PHP_RELEASE } from '../src/php-release.ts'
 import { testDirectoryInstall, testPluginInstaller } from './admin-plugins.ts'
 import { testUpdateScreen } from './admin-updates.ts'
+import { testSubdirectory } from './subdirectory.ts'
 import { testSitemapAndSqlite } from './sitemap-and-sqlite.ts'
 
 const PORT = Number(process.env.MONPRESS_TEST_PORT || 8791)
@@ -32,9 +33,9 @@ function check(name: string, ok: boolean, detail = '') {
   if (!ok) failures++
 }
 
-async function start(vars: Record<string, string> = {}, https = false): Promise<ChildProcess> {
+async function start(vars: Record<string, string> = {}, https = false, storage = https ? path.join(state, 'https-site') : state): Promise<ChildProcess> {
   // Cloudflare's clock stands still while code runs: the site is checked under it (src/cloudflare-clock.ts).
-  const args = ['wrangler', 'dev', '--config', 'wrangler.jsonc', '--local', '--port', String(PORT), '--persist-to', https ? path.join(state, 'https-site') : state]
+  const args = ['wrangler', 'dev', '--config', 'wrangler.jsonc', '--local', '--port', String(PORT), '--persist-to', storage]
   if (https) args.push('--local-protocol', 'https', '--https-cert-path', path.join(state, 'cert.pem'), '--https-key-path', path.join(state, 'key.pem'))
   const bindings = { MONPRESS_CLOUDFLARE_CLOCK: '1', MONPRESS_UPDATE_CHECKS: 'off', SITE_ID: SITE, SITE_SECRET: SECRET, VISIBILITY: 'public', ...vars }
   for (const [name, value] of Object.entries(bindings)) args.push('--var', `${name}:${value}`)
@@ -68,19 +69,36 @@ function title(html: string): string {
   return html.match(/<title>([^<]*)<\/title>/)?.[1] ?? ''
 }
 
-async function login(user?: string, base = BASE) {
+async function login(user?: string, base = BASE, ownerLink?: string) {
   const token = await signToken(SECRET, { p: 'login', s: SITE, u: user, exp: Math.floor(Date.now() / 1000) + 120 })
   const jar: string[] = []
-  let location: string | null = `/_monpress/login?token=${encodeURIComponent(token)}`
+  const site = new URL(base + '/')
+  const cookiePaths: string[] = []
+  let previous = site
+  let location: string | null = ownerLink ?? `${base}/_monpress/login?token=${encodeURIComponent(token)}`
   for (let hop = 0; hop < 6 && location; hop++) {
-    const target = new URL(location, base)
-    if (target.origin !== new URL(base).origin) throw new Error('Unexpected cross-origin wp-admin login redirect')
+    const target = new URL(location, previous)
+    if (target.origin !== site.origin || !target.pathname.startsWith(site.pathname)) throw new Error('wp-admin login left the site')
+    previous = target
     const response: Response = await fetch(target, { redirect: 'manual', headers: { cookie: jar.join('; ') } })
-    for (const line of response.headers.getSetCookie()) jar.push(line.split(';')[0]!)
+    for (const line of response.headers.getSetCookie()) {
+      jar.push(line.split(';')[0]!)
+      cookiePaths.push(line.match(/;\s*path=([^;]+)/i)?.[1] ?? '')
+    }
     location = response.headers.get('location')
-    if (!location) return { response, headers: { cookie: jar.join('; ') } }
+    if (!location) return { response, headers: { cookie: jar.join('; ') }, cookiePaths }
+    await response.body?.cancel()
   }
   throw new Error('Signed wp-admin login did not reach a page')
+}
+
+async function testCron(base: string) {
+  const scheduled = await ops({ op: 'php', code: `<?php require_once '/wordpress/wp-load.php'; echo wp_schedule_single_event(time() - 60, 'monpress_live_check') ? 'scheduled' : 'failed';` }, base)
+  const cron = await ops({ op: 'cron' }, base)
+  const after = await ops({ op: 'php', code: `<?php require_once '/wordpress/wp-load.php'; echo json_encode(['pending' => wp_next_scheduled('monpress_live_check'), 'next' => (int) min(array_keys(_get_cron_array())), 'now' => time()]);` }, base)
+  const cronState = JSON.parse(after.body.text || '{}') as { pending: number | false; next: number; now: number }
+  check('a due scheduled event runs at ' + new URL(base).pathname, scheduled.body.text === 'scheduled' && cron.status === 200 && cronState.pending === false, after.body.text || cron.body.error)
+  check('and the next wake is in the future, not in 30 seconds', cronState.next > cronState.now && cron.body.next > cron.body.now, `next event in ${cronState.next - cronState.now} s`)
 }
 
 async function main() {
@@ -116,14 +134,7 @@ async function main() {
     const offload = await ops({ op: 'php', code: readFileSync(new FileURL('./fixtures/offload-media.php', import.meta.url), 'utf8') })
     check('S3 preserves signed bytes, reports service errors, and refuses insecure redirects', offload.body.exitCode === 0 && offload.body.text === 'ok', offload.body.errors)
 
-    // Scheduled events run when the site is woken for them: an event already due is run (and so unscheduled), and the
-    // next wake is in the future. Before 20 November 2026 nothing ever ran, and every site was woken every 30 s.
-    await ops({ op: 'php', code: `<?php require_once '/wordpress/wp-load.php'; wp_schedule_single_event(time() - 60, 'monpress_live_check'); echo 'ok';` })
-    const cron = await ops({ op: 'cron' })
-    const after = await ops({ op: 'php', code: `<?php require_once '/wordpress/wp-load.php'; echo json_encode(['pending' => wp_next_scheduled('monpress_live_check'), 'next' => (int) min(array_keys(_get_cron_array())), 'now' => time()]);` })
-    const cronState = JSON.parse(after.body.text || '{}') as { pending: number | false; next: number; now: number }
-    check('a due scheduled event runs when the site is woken for it', cron.status === 200 && cronState.pending === false, after.body.text || cron.body.error)
-    check('and the next wake is in the future, not in 30 seconds', cronState.next > cronState.now && cron.body.next > cron.body.now, `next event in ${cronState.next - cronState.now} s`)
+    await testCron(BASE)
 
     const created = await ops({ op: 'php', code: `<?php require_once '/wordpress/wp-load.php'; echo wp_insert_post(['post_title' => 'Saved across restarts', 'post_content' => 'MonPress keeps this.', 'post_status' => 'publish']);` })
     const postId = Number(created.body.text)
@@ -249,7 +260,7 @@ async function main() {
     await stop(server)
     const cert = path.join(state, 'cert.pem')
     execFileSync('openssl', ['req', '-x509', '-newkey', 'rsa:2048', '-nodes', '-days', '1', '-subj', '/CN=localhost',
-      '-addext', 'subjectAltName=DNS:localhost', '-keyout', path.join(state, 'key.pem'), '-out', cert], { stdio: 'pipe' })
+      '-addext', 'subjectAltName=DNS:localhost,IP:127.0.0.1', '-keyout', path.join(state, 'key.pem'), '-out', cert], { stdio: 'pipe' })
     setDefaultCACertificates([...getCACertificates('default'), readFileSync(cert, 'utf8')])
     const secureBase = `https://localhost:${PORT}`
     const secureSite = { SITE_URL: secureBase, VISIBILITY: 'private' }
@@ -258,6 +269,21 @@ async function main() {
       await stop(server)
       server = await start(secureSite, true)
     })
+    await stop(server)
+    const mount = secureBase + '/dx'
+    const storage = path.join(state, 'subdirectory-site')
+    const env = { SITE_URL: mount, SITE_TITLE: 'DX Blog', SITE_ID: SITE, SITE_SECRET: SECRET }
+    server = await start({ ...env, VISIBILITY: 'private' }, true, storage)
+    await testSubdirectory({
+      env, cert, exportFile: path.join(state, 'dx-export.zip'),
+      login: link => login(undefined, mount, link),
+      ops: body => ops(body, mount),
+      restart: async visibility => {
+        await stop(server)
+        server = await start({ ...env, VISIBILITY: visibility }, true, storage)
+      },
+    })
+    await testCron(mount)
   } finally {
     await stop(server)
   }

@@ -10,17 +10,38 @@ function linked(html: string, fragment: string): string {
   return value
 }
 
+function adminPages(base: string, headers: { cookie: string }) {
+  const site = new URL(base + '/')
+  const dashboard = new URL('wp-admin/', site)
+  return (path: string, options: RequestInit = {}) => {
+    const url = new URL(path, dashboard)
+    assert.equal(url.origin, site.origin)
+    assert.ok(url.pathname.startsWith(site.pathname), 'wp-admin action stays inside the site')
+    return fetch(url, { ...options, redirect: 'manual', headers: { ...headers, ...options.headers } })
+  }
+}
+
+async function deactivateAndDeletePlugin(base: string, headers: { cookie: string }, plugin: string) {
+  const admin = adminPages(base, headers)
+  const slug = plugin.split('/')[0]!
+  const plugins = await (await admin('plugins.php')).text()
+  const deactivate = linked(plugins, 'action=deactivate&plugin=' + encodeURIComponent(plugin))
+  assert.equal((await admin(deactivate)).status, 302)
+  const list = await (await admin('plugins.php')).text()
+  const nonce = list.match(/_wpUpdatesSettings\s*=\s*\{\s*"ajax_nonce":"([^"]+)"/)?.[1]
+  assert.ok(nonce)
+  const deletion = await admin('admin-ajax.php', { method: 'POST', body: new URLSearchParams({ action: 'delete-plugin', slug, plugin, _ajax_nonce: nonce }) })
+  assert.equal((await deletion.json() as { success: boolean }).success, true)
+  assert.ok(!(await (await admin('plugins.php')).text()).includes('data-plugin="' + plugin + '"'), 'Plugin was removed from the inventory')
+}
+
 /** Core's Install Now button uses admin-ajax.php and WordPress's secure admin cookie on HTTPS sites. */
 export async function testDirectoryInstall(base: string, login: Login, ops: Ops, restart: () => Promise<void>) {
   const owner = await login()
   assert.equal(owner.response.status, 200)
   await owner.response.text()
   assert.ok(/(?:^|; )wordpress_sec_[a-f0-9]+=/.test(owner.headers.cookie), 'The login issued a secure WordPress auth cookie')
-  const admin = (path: string, options: RequestInit = {}) => {
-    const url = new URL(path, base)
-    assert.equal(url.origin, new URL(base).origin)
-    return fetch(url, { redirect: 'manual', headers: owner.headers, ...options })
-  }
+  const admin = adminPages(base, owner.headers)
   const slug = 'monpress-directory-fixture'
   const archive = zipSync({
     [slug + '/plugin.php']: strToU8("<?php\n/*\nPlugin Name: Directory fixture\nVersion: 1.0\n*/\nadd_action('rest_api_init', static function () { register_rest_route('directory-fixture/v1', '/version', ['methods'=>'GET','callback'=>static fn()=>'1.0','permission_callback'=>'__return_true']); });"),
@@ -38,10 +59,10 @@ export async function testDirectoryInstall(base: string, login: Login, ops: Ops,
     file_put_contents('/tmp/${slug}.zip', base64_decode('${Buffer.from(archive).toString('base64')}'));
     file_put_contents('/wordpress/wp-content/mu-plugins/test-directory.php', base64_decode('${Buffer.from(directory).toString('base64')}'));` })
   assert.equal(fixture.body.exitCode, 0)
-  const html = await (await admin('/wp-admin/plugins.php')).text()
+  const html = await (await admin('plugins.php')).text()
   const nonce = html.match(/_wpUpdatesSettings\s*=\s*\{\s*"ajax_nonce":"([^"]+)"/)?.[1]
   assert.ok(nonce)
-  const res = await admin('/wp-admin/admin-ajax.php', {
+  const res = await admin('admin-ajax.php', {
     method: 'POST', body: new URLSearchParams({ action: 'install-plugin', slug, _ajax_nonce: nonce }),
   })
   const installed = await res.json() as { success: boolean; data: { slug: string; activateUrl: string; errorMessage?: string } }
@@ -49,8 +70,12 @@ export async function testDirectoryInstall(base: string, login: Login, ops: Ops,
   assert.equal(installed.data.slug, slug)
   assert.equal((await admin(installed.data.activateUrl.replaceAll('&amp;', '&'))).status, 302)
   await restart()
-  assert.equal(await (await admin('/wp-json/directory-fixture/v1/version')).json(), '1.0')
+  assert.equal(await (await admin('../wp-json/directory-fixture/v1/version')).json(), '1.0')
   console.log('PASS  HTTPS wp-admin directory installation, activation and persistence')
+  return async () => {
+    await deactivateAndDeletePlugin(base, owner.headers, slug + '/plugin.php')
+    assert.equal((await admin('../wp-json/directory-fixture/v1/version')).status, 404)
+  }
 }
 
 /** Drive core's own Upload Plugin, activate, replace and delete flows with actual cookies, forms and nonces. */
@@ -59,9 +84,7 @@ export async function testPluginInstaller(base: string, login: Login, restart: (
   const plugin = slug + '/fixture.php'
   const owner = await login()
   await owner.response.text()
-  const admin = (path: string, options: RequestInit = {}) => fetch(new URL(path, base + '/wp-admin/'), {
-    redirect: 'manual', ...options, headers: { ...owner.headers, ...options.headers },
-  })
+  const admin = adminPages(base, owner.headers)
   async function upload(version: string) {
     const page = await admin('plugin-install.php?tab=upload')
     const html = await page.text()
@@ -95,14 +118,7 @@ export async function testPluginInstaller(base: string, login: Login, restart: (
   assert.match(await changed.text(), /successfully/)
   await restart()
   await verify('2.0')
-  const plugins = await (await admin('plugins.php')).text()
-  const deactivate = linked(plugins, 'action=deactivate&plugin=' + encodeURIComponent(plugin))
-  assert.equal((await admin(deactivate)).status, 302)
-  const list = await (await admin('plugins.php')).text()
-  const nonce = list.match(/_wpUpdatesSettings\s*=\s*\{\s*"ajax_nonce":"([^"]+)"/)?.[1]
-  assert.ok(nonce)
-  const deletion = await admin('admin-ajax.php', { method: 'POST', body: new URLSearchParams({ action: 'delete-plugin', slug, plugin, _ajax_nonce: nonce }) })
-  assert.equal((await deletion.json() as { success: boolean }).success, true)
+  await deactivateAndDeletePlugin(base, owner.headers, plugin)
   await restart()
   const removedAsset = await fetch(new URL('/wp-content/plugins/' + slug + '/asset.txt', base), { headers: owner.headers })
   assert.equal(removedAsset.status, 404)

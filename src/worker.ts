@@ -14,6 +14,7 @@
  */
 import { verifyToken } from './tokens.ts'
 import { cookieValue, frameSafeCookie, previewCookie, previewLink } from './cookies.ts'
+import { siteBaseUrl, sitePathname } from './site-url.ts'
 import { staticType } from './static-files.ts'
 import type { Env } from './site.ts'
 import { cloudflareClock } from './cloudflare-clock.ts'
@@ -56,30 +57,36 @@ export default {
   async fetch(request: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
     cloudflareClock(env.MONPRESS_CLOUDFLARE_CLOCK)
     const url = new URL(request.url)
+    const base = siteBaseUrl(env.SITE_URL || url.origin)
+    const path = sitePathname(url.pathname, base)
+    if (path === null) return new Response('Not found', { status: 404 })
+    if (url.pathname === base.pathname.slice(0, -1)) {
+      return new Response(null, { status: 308, headers: { location: base.href + url.search, 'cache-control': 'no-store', 'referrer-policy': 'no-referrer' } })
+    }
     const site = env.SITE.get(env.SITE.idFromName('site'))
     // Sign-in links and control-plane calls carry their own signed tokens.
-    if (url.pathname === '/_monpress/login' || url.pathname === '/_monpress/ops') return withFrameSafeCookies(await site.fetch(request), url.protocol === 'https:')
+    if (path === '/_monpress/login' || path === '/_monpress/ops') return withFrameSafeCookies(await site.fetch(request), base.protocol === 'https:')
     // A preview link: set the preview cookie and continue to the page it names, without the token, so a private site
     // can be shown in its control panel's frame and moved around in as usual.
-    const link = previewLink(url)
+    const link = previewLink(url, base)
     if (link) {
       const claims = await verifyToken(env.SITE_SECRET, link.token, 'preview', env.SITE_ID)
       const headers = new Headers({ location: link.location, 'cache-control': 'no-store', 'referrer-policy': 'no-referrer' })
-      if (claims) headers.append('set-cookie', previewCookie(link.token, url.protocol === 'https:', Math.max(60, claims.exp - Math.floor(Date.now() / 1000))))
+      if (claims) headers.append('set-cookie', previewCookie(link.token, base.protocol === 'https:', Math.max(60, claims.exp - Math.floor(Date.now() / 1000)), base.pathname))
       return new Response(null, { status: 302, headers })
     }
-    if (url.pathname.startsWith('/_monpress/')) return new Response('Not found', { status: 404 })
+    if (path.startsWith('/_monpress/')) return new Response('Not found', { status: 404 })
     if (env.VISIBILITY !== 'public') {
       const preview = cookieValue(request, 'monpress_preview')
       if (!preview || !(await verifyToken(env.SITE_SECRET, preview, 'preview', env.SITE_ID))) return privatePage()
-      const response = withFrameSafeCookies(await site.fetch(request), url.protocol === 'https:')
+      const response = withFrameSafeCookies(await site.fetch(request), base.protocol === 'https:')
       const headers = new Headers(response.headers)
       headers.set('cache-control', 'private, no-store')
       return new Response(response.body, { status: response.status, statusText: response.statusText, headers })
     }
-    if (request.method === 'GET' && !request.headers.has('cookie') && staticType(url.pathname)) {
+    if (request.method === 'GET' && !request.headers.has('cookie') && staticType(path)) {
       return cachedStatic(request, ctx, () => site.fetch(request))
     }
-    return withFrameSafeCookies(await site.fetch(request), url.protocol === 'https:')
+    return withFrameSafeCookies(await site.fetch(request), base.protocol === 'https:')
   },
 } satisfies ExportedHandler<Env>

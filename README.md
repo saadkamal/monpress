@@ -43,6 +43,7 @@ Leave that terminal running. In a second terminal in the same directory, run `np
 | Capability | How it works |
 | --- | --- |
 | Posts, pages, blocks, media and wp-admin | Real WordPress core handles requests. Signed owner links open the standard dashboard. |
+| Install in a subdirectory | Self-host WordPress at `https://example.com/dx/` alongside an existing site. Set the public site URL before the first visit. [Subdirectory setup](docs/self-hosting.md#install-under-a-subdirectory) |
 | Existing themes and plugins | Site administrators can install plugins from WordPress.org or a ZIP in **Plugins → Add Plugin**. Operators provision themes and can also supply managed plugins. [Installation and compatibility](docs/self-hosting.md#bring-a-theme-or-plugin) |
 | WordPress and PHP updates | Open **Dashboard → MonPress Updates** to compare running and tested versions. Affected administrators see a dismissible security notice. Operators deploy WordPress through the catalog and PHP through the Worker. |
 | Scheduled events and email | Durable Object alarms run WP-Cron. Connect a mail service for wp_mail. |
