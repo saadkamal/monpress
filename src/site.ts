@@ -489,11 +489,18 @@ export class Site extends DurableObject<Env> {
     const operation = await pluginAdminOperation(request, body)
     if (operation) {
       const php = await handler.getPrimaryPhp()
-      const permission = await php.run({ code: pluginPermission, headers: { cookie: request.headers.get('cookie') ?? '' }, env: {
-        DOCUMENT_ROOT: DOCROOT, HTTP_HOST: new URL(this.siteUrl()).host, HTTPS: this.siteUrl().startsWith('https:') ? 'on' : '',
-        MONPRESS_ADMIN_CAP: operation.capability,
-        MONPRESS_ADMIN_NONCE: operation.nonce, MONPRESS_ADMIN_ACTION: operation.nonceAction,
-      } })
+      const site = new URL(this.siteUrl())
+      // WordPress selects its admin cookie from $_SERVER['HTTPS']. Match the ordinary request handler.
+      const permission = await php.run({
+        code: pluginPermission,
+        protocol: site.protocol.slice(0, -1),
+        headers: { host: site.host, cookie: request.headers.get('cookie') ?? '' },
+        $_SERVER: { DOCUMENT_ROOT: DOCROOT, HTTPS: site.protocol === 'https:' ? 'on' : '' },
+        env: {
+          MONPRESS_ADMIN_CAP: operation.capability,
+          MONPRESS_ADMIN_NONCE: operation.nonce, MONPRESS_ADMIN_ACTION: operation.nonceAction,
+        },
+      })
       this.pluginAdmin = permission.exitCode === 0 && permission.text === 'allowed' ? operation : null
     }
     try {

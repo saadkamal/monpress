@@ -8,14 +8,15 @@
  * survives a restart of the runtime (the Durable Object's storage is the only thing kept), signing in to wp-admin
  * with a signed link, uploads, and that a private site shows nothing without a preview cookie.
  */
-import { spawn, type ChildProcess } from 'node:child_process'
+import { execFileSync, spawn, type ChildProcess } from 'node:child_process'
 import { mkdtempSync, readFileSync } from 'node:fs'
 import { URL as FileURL } from 'node:url'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
+import { getCACertificates, setDefaultCACertificates } from 'node:tls'
 import { signToken } from '../src/tokens.ts'
 import { PHP_RELEASE } from '../src/php-release.ts'
-import { testPluginInstaller } from './admin-plugins.ts'
+import { testDirectoryInstall, testPluginInstaller } from './admin-plugins.ts'
 import { testUpdateScreen } from './admin-updates.ts'
 import { testSitemapAndSqlite } from './sitemap-and-sqlite.ts'
 
@@ -31,9 +32,10 @@ function check(name: string, ok: boolean, detail = '') {
   if (!ok) failures++
 }
 
-async function start(vars: Record<string, string> = {}): Promise<ChildProcess> {
+async function start(vars: Record<string, string> = {}, https = false): Promise<ChildProcess> {
   // Cloudflare's clock stands still while code runs: the site is checked under it (src/cloudflare-clock.ts).
-  const args = ['wrangler', 'dev', '--config', 'wrangler.jsonc', '--local', '--port', String(PORT), '--persist-to', state]
+  const args = ['wrangler', 'dev', '--config', 'wrangler.jsonc', '--local', '--port', String(PORT), '--persist-to', https ? path.join(state, 'https-site') : state]
+  if (https) args.push('--local-protocol', 'https', '--https-cert-path', path.join(state, 'cert.pem'), '--https-key-path', path.join(state, 'key.pem'))
   const bindings = { MONPRESS_CLOUDFLARE_CLOCK: '1', MONPRESS_UPDATE_CHECKS: 'off', SITE_ID: SITE, SITE_SECRET: SECRET, VISIBILITY: 'public', ...vars }
   for (const [name, value] of Object.entries(bindings)) args.push('--var', `${name}:${value}`)
   const child = spawn('npx', args, { stdio: ['ignore', 'pipe', 'pipe'], detached: true })
@@ -56,9 +58,9 @@ function stop(child: ChildProcess) {
   return new Promise((resolve) => setTimeout(resolve, 1500))
 }
 
-async function ops(body: Record<string, unknown>) {
+async function ops(body: Record<string, unknown>, base = BASE) {
   const token = await signToken(SECRET, { p: 'ops', s: SITE, exp: Math.floor(Date.now() / 1000) + 300 })
-  const response = await fetch(`${BASE}/_monpress/ops`, { method: 'POST', headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' }, body: JSON.stringify(body) })
+  const response = await fetch(`${base}/_monpress/ops`, { method: 'POST', headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' }, body: JSON.stringify(body) })
   return { status: response.status, body: (await response.json()) as Record<string, any> }
 }
 
@@ -66,12 +68,14 @@ function title(html: string): string {
   return html.match(/<title>([^<]*)<\/title>/)?.[1] ?? ''
 }
 
-async function login(user?: string) {
+async function login(user?: string, base = BASE) {
   const token = await signToken(SECRET, { p: 'login', s: SITE, u: user, exp: Math.floor(Date.now() / 1000) + 120 })
   const jar: string[] = []
   let location: string | null = `/_monpress/login?token=${encodeURIComponent(token)}`
   for (let hop = 0; hop < 6 && location; hop++) {
-    const response: Response = await fetch(new URL(location, BASE), { redirect: 'manual', headers: { cookie: jar.join('; ') } })
+    const target = new URL(location, base)
+    if (target.origin !== new URL(base).origin) throw new Error('Unexpected cross-origin wp-admin login redirect')
+    const response: Response = await fetch(target, { redirect: 'manual', headers: { cookie: jar.join('; ') } })
     for (const line of response.headers.getSetCookie()) jar.push(line.split(';')[0]!)
     location = response.headers.get('location')
     if (!location) return { response, headers: { cookie: jar.join('; ') } }
@@ -241,6 +245,18 @@ async function main() {
     await testUpdateScreen(BASE, ops, login, async (mode) => {
       await stop(server)
       server = await start({ MONPRESS_UPDATE_CHECKS: mode })
+    })
+    await stop(server)
+    const cert = path.join(state, 'cert.pem')
+    execFileSync('openssl', ['req', '-x509', '-newkey', 'rsa:2048', '-nodes', '-days', '1', '-subj', '/CN=localhost',
+      '-addext', 'subjectAltName=DNS:localhost', '-keyout', path.join(state, 'key.pem'), '-out', cert], { stdio: 'pipe' })
+    setDefaultCACertificates([...getCACertificates('default'), readFileSync(cert, 'utf8')])
+    const secureBase = `https://localhost:${PORT}`
+    const secureSite = { SITE_URL: secureBase, VISIBILITY: 'private' }
+    server = await start(secureSite, true)
+    await testDirectoryInstall(secureBase, () => login(undefined, secureBase), body => ops(body, secureBase), async () => {
+      await stop(server)
+      server = await start(secureSite, true)
     })
   } finally {
     await stop(server)
