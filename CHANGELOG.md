@@ -4,6 +4,7 @@ Changes that Saad Kamal has merged into the public MonPress engine. Entries unde
 
 ## Unreleased
 
+- Fix Install Now in wp-admin on HTTPS sites. Administrators can install plugins using their usual WordPress login after the site operator updates the MonPress runtime. ([#12](https://github.com/saadkamal/monpress/pull/12))
 - Follow changes on GitHub and monpress.org as soon as the maintainer merges them. Each changelog entry links back to the pull request. ([#11](https://github.com/saadkamal/monpress/pull/11))
 - Install plugins from WordPress.org or a ZIP in wp-admin, then activate, update or delete them. Installed plugins persist across restarts. ([#10](https://github.com/saadkamal/monpress/pull/10))
 - Signed logins now require the named WordPress account to exist. Outbound WordPress HTTP requests apply the configured host and safe-URL checks on the initial request and on every redirect. ([#9](https://github.com/saadkamal/monpress/pull/9))
