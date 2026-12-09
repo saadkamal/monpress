@@ -4,6 +4,7 @@ Changes that Saad Kamal has merged into the public MonPress engine. Entries unde
 
 ## Unreleased
 
+- You can now install self-hosted MonPress under a path such as /dx/ or /team/blog/ on an existing domain. Set SITE\_URL to the full public address before the first visit. The dashboard, posts, uploads, preview links and export command use that path. ([#14](https://github.com/saadkamal/monpress/pull/14))
 - Fix Install Now in wp-admin on HTTPS sites. Administrators can install plugins using their usual WordPress login after the site operator updates the MonPress runtime. ([#12](https://github.com/saadkamal/monpress/pull/12))
 - Follow changes on GitHub and monpress.org as soon as the maintainer merges them. Each changelog entry links back to the pull request. ([#11](https://github.com/saadkamal/monpress/pull/11))
 - Install plugins from WordPress.org or a ZIP in wp-admin, then activate, update or delete them. Installed plugins persist across restarts. ([#10](https://github.com/saadkamal/monpress/pull/10))
