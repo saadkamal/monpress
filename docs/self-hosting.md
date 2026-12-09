@@ -71,7 +71,7 @@ The Worker requests a small [public release feed](https://raw.githubusercontent.
 
 ## Update WordPress core, themes and plugins
 
-The [stable feed](../updates/stable.json) lists the default WordPress and PHP versions for this revision. A new site uses Twenty Twenty-Five. WordPress core comes from the official release archive. Core, themes, and plugins are deployed as code. Dashboard file edits, plugin ZIP installation, and background core updates are disabled.
+The [stable feed](../updates/stable.json) lists the default WordPress and PHP versions for this revision. A new site uses Twenty Twenty-Five. WordPress core comes from the official release archive. Operators deploy core, themes and managed plugins as code. Site administrators update plugins they installed from **Plugins → Installed Plugins**. The operator controls core updates.
 
 1. Export the existing site and keep its current Worker version and catalog. Use a separate staging Worker and Durable Object for the trial.
 2. Pick a published core version. In the command below, replace VERSION with the numeric release. The builder verifies the archive against the official checksum and verifies the SQLite plugin files. Sites using a custom manifest also need its core entry updated through the signed `manifest.set` operation. Preserve the theme and plugin entries. See the [operator API](architecture.md#the-control-plane-api).
@@ -85,7 +85,21 @@ The [stable feed](../updates/stable.json) lists the default WordPress and PHP ve
 
 ## Bring a theme or plugin
 
-The WordPress template hierarchy, block themes, hooks and plugin APIs run inside WordPress. Twenty Twenty-Five is the default theme. Assets and PHP files are provisioned as site code. An operator can use the signed `code.put` operation with files under `themes/<slug>/` or `plugins/<slug>/`, or provide versioned packs through a catalog manifest. Keep theme directories intact, including `style.css` and the templates. Activate provisioned themes under **Appearance → Themes** and plugins under **Plugins** in wp-admin. Test plugins that depend on MySQL-specific SQL, native PHP extensions, raw sockets, loopback requests or a writable code directory individually. Configure a mail service for features that send email.
+Open **Plugins → Add Plugin** as a WordPress administrator. Search the WordPress.org directory, click **Install Now**, then **Activate**. If you have a vendor ZIP, use **Upload Plugin**. On **Installed Plugins**, you can update, deactivate and delete the plugins you added. On a private site, sign in through its private admin link first.
+
+MonPress stores the installed files in the site's Durable Object and includes them in the WordPress export. Each package may contain up to 4,096 files and directories, with a maximum of 16 MiB compressed and 32 MiB unpacked. The site can store up to 128 MiB and 16,384 entries across administrator-installed plugins. WordPress shows an error if a package exceeds a limit. Check plugins with a copy of your content before using them on a live site.
+
+Operators can also supply plugins and themes through the signed `code.put` operation or a catalog manifest. Keep theme directories intact, including `style.css` and the templates. Activate supplied themes in **Appearance → Themes**. Operators control updates to the packages they supply.
+
+### Compatibility checks
+
+| Plugin | What to check on your site |
+|---|---|
+| All in One SEO Lite | Open the root sitemap and follow its post sitemap links. Check a published article’s SEO title, description and canonical URL. |
+| Wordfence Security | Complete the free license setup. **Tools → Diagnostics → Connecting back to this site** fails because WordPress processes one request at a time. On a publicly accessible site, **Tools → Diagnostics → Debugging Options → Start all scans remotely** lets Wordfence initiate scans through its servers. Verify that a scan finishes. A private preview requires a MonPress preview cookie. [Wordfence scan troubleshooting](https://www.wordfence.com/help/scan/troubleshooting/) |
+| WP Offload Media Lite | Configure your S3 bucket and permissions in the plugin. Upload a new image, open the rewritten media URL and check both the original and thumbnails. The plugin signs its requests and MonPress sends them over public HTTPS through the WordPress HTTP API. The transport accepts up to 8 MiB per S3 request or response; larger transfers require the client to split them into parts. |
+
+Plugins that use native PHP extensions, MySQL-specific queries or direct sockets need individual testing. Configure a mail service for features that send email.
 
 ## Move to another host
 

@@ -43,7 +43,7 @@ Leave that terminal running. In a second terminal in the same directory, run `np
 | Capability | How it works |
 | --- | --- |
 | Posts, pages, blocks, media and wp-admin | Real WordPress core handles requests. Signed owner links open the standard dashboard. |
-| Existing themes and plugins | Twenty Twenty-Five ships by default. Operators provision theme and plugin files through the catalog or site-code API. Compatibility depends on each extension's requirements. |
+| Existing themes and plugins | Site administrators can install plugins from WordPress.org or a ZIP in **Plugins → Add Plugin**. Operators provision themes and can also supply managed plugins. [Installation and compatibility](docs/self-hosting.md#bring-a-theme-or-plugin) |
 | WordPress and PHP updates | Open **Dashboard → MonPress Updates** to compare running and tested versions. Affected administrators see a dismissible security notice. Operators deploy WordPress through the catalog and PHP through the Worker. |
 | Scheduled events and email | Durable Object alarms run WP-Cron. Connect a mail service for wp_mail. |
 | Portability | Export a MySQL dump and wp-content, then restore to a conventional WordPress host. |

@@ -97,13 +97,16 @@ function monpress_http_request($args, $url, $bridge) {
     if (!empty($args['user-agent']) && empty($headers['User-Agent']) && empty($headers['user-agent'])) {
         $headers['User-Agent'] = $args['user-agent'];
     }
+    $method = strtoupper($args['method'] ?? 'GET');
     $body = $args['body'] ?? null;
     if (is_array($body) || is_object($body)) {
-        $body = http_build_query($body);
+        $body = http_build_query($body, '', '&');
+        if (!in_array($method, ['GET', 'HEAD'], true) && !isset(array_change_key_case((array) $headers)['content-type'])) {
+            $headers['Content-Type'] = 'application/x-www-form-urlencoded; charset=UTF-8';
+        }
     }
     // The URL is authoritative for routing; a caller-supplied Host must never override it.
     $headers = array_filter((array) $headers, static fn($name) => strcasecmp((string) $name, 'Host') !== 0, ARRAY_FILTER_USE_KEY);
-    $method = strtoupper($args['method'] ?? 'GET');
     $body = $body === null || $body === '' ? null : base64_encode((string) $body);
     $limit = min(20, max(0, (int) ($args['redirection'] ?? 5)));
     $target = $bridge(['type' => 'monpress.http.target', 'url' => $url]);

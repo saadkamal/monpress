@@ -16,13 +16,14 @@ browser ──► site Worker (src/worker.ts) ──► site Durable Object (src
   compiled at upload time (`instantiateWasm`). `USE_ZEND_ALLOC=0`, PHP's own switch for the system allocator, keeps a
   site inside the isolate: measured on WordPress 7.1.5, the WebAssembly memory stays at 64 MiB through the home page
   and nine wp-admin screens, where the default allocator grew it to 133 MiB.
-- **Code** comes from the catalog: WordPress core, themes and plugins as packs (`src/pack-format.ts`), each file
+- **Operator-managed code** comes from the catalog: WordPress core, themes and plugins as packs (`src/pack-format.ts`), each file
   compressed on its own. A site copies each pack it runs from the catalog into its own storage once, checked against
   the pack's checksum, in 1 MiB parts per file (`src/pack-store.ts`); later boots read only the packs' indexes, and
   packs the site no longer runs are removed. Every file is created at boot at its real size and its bytes are read
   from storage and decompressed only when PHP first reads it (`src/lazy-fs.ts`); a page reads about 750 of the ~3,800
   files, and the bytes PHP has read are dropped again past 16 MiB. Stylesheets, scripts, images and fonts are streamed
   straight from storage without PHP (`src/static-files.ts`), and cached at Cloudflare's edge once the site is public.
+- **Administrator-installed plugins** use WordPress’s upgrader. MonPress saves each successful installation as a package in the site’s own Durable Object. A restart mounts the installed files from that store. Operator-supplied packages stay under control of the catalog or site-code API.
 - **Memory.** A site's isolate has 128 MB: PHP's 64 MiB of WebAssembly memory, the files PHP has read, and the rest
   of the Worker. The packs (about 31 MB compressed for WordPress 7.1.5 and Twenty Twenty-Five, most of it scripts,
   images and fonts only browsers ask for) were held in memory until 20 November 2026; with them, a site under a
@@ -51,7 +52,7 @@ browser ──► site Worker (src/worker.ts) ──► site Durable Object (src
 | `db-path.php` written by the SQLite plugin | Written by MonPress at every boot | The store never saves PHP files |
 | A clock that moves while code runs | Every reading a little later than the last (Cloudflare's clock stands still until the isolate waits on I/O, and `uniqid()` waits for the microsecond to change) | PHP's clock imports, at instantiation (`src/moving-clock.ts`) |
 
-Not supported yet: installing plugins or themes from wp-admin (they come from the catalog; `DISALLOW_FILE_MODS`), raw
+The operator installs themes through the catalog or the site-code API. Runtime limitations include raw
 sockets (`fsockopen`, `curl_*` to other hosts), a request to the site's own pages that waits for the answer (a
 non-blocking one, such as WP-Cron's spawn, runs right after), and more than one PHP request at a time per site.
 

@@ -82,6 +82,48 @@ export class PackStore {
     })
   }
 
+  /** Installed plugins belong to this site. Catalog refreshes retain these packs independently of the operator manifest. */
+  adminSlugs(): string[] {
+    return this.sql.exec("SELECT name FROM mp_packs WHERE name LIKE 'wp-admin/%'").toArray().map(row => String(row.name).slice('wp-admin/'.length))
+  }
+
+  checkAdminCapacity(index: PackIndex): void {
+    // All stored file nodes mount into the isolate at boot; bound the total as well as each package.
+    const usage = this.sql.exec(
+      "SELECT COALESCE(SUM(bytes), 0) AS bytes, COALESCE(SUM(json_array_length(idx, '$.files') + json_array_length(idx, '$.dirs')), 0) AS entries FROM mp_packs WHERE name LIKE 'wp-admin/%' AND name != ?",
+      'wp-admin/' + index.slug,
+    ).toArray()[0]
+    const bytes = index.files.reduce((sum, entry) => sum + entry[1], Number(usage.bytes))
+    if (bytes > 128 * 1024 * 1024 || index.dirs.length + index.files.length + Number(usage.entries) > 16384) {
+      throw new Error('This site exceeds its installed plugin limit of 128 MiB or 16,384 files and directories.')
+    }
+  }
+
+  saveAdminPlugin(index: PackIndex, read: (path: string) => Uint8Array): void {
+    this.checkAdminCapacity(index)
+    const name = 'wp-admin/' + index.slug
+    this.atomically(() => {
+      this.sql.exec('DELETE FROM mp_pack_parts WHERE pack = ?', name)
+      let size = 0
+      for (const [path, length] of index.files) {
+        const data = read(path)
+        if (length !== data.length) throw new Error('Plugin file size changed during installation.')
+        size += length
+        for (let offset = 0; offset < length; offset += PACK_PART_BYTES) {
+          this.sql.exec('INSERT INTO mp_pack_parts (pack, path, part, data) VALUES (?, ?, ?, ?)', name, path, offset / PACK_PART_BYTES, data.subarray(offset, offset + PACK_PART_BYTES))
+        }
+      }
+      this.sql.exec('INSERT OR REPLACE INTO mp_packs (name, idx, bytes) VALUES (?, ?, ?)', name, JSON.stringify(index), size)
+    })
+  }
+
+  deleteAdminPlugin(slug: string): void {
+    this.atomically(() => {
+      this.sql.exec('DELETE FROM mp_pack_parts WHERE pack = ?', 'wp-admin/' + slug)
+      this.sql.exec('DELETE FROM mp_packs WHERE name = ?', 'wp-admin/' + slug)
+    })
+  }
+
   /** A stored pack, read from storage file by file. */
   open(name: string): PackSource {
     const row = this.sql.exec('SELECT idx FROM mp_packs WHERE name = ?', name).toArray()[0] as { idx: string } | undefined
@@ -127,7 +169,7 @@ export class PackStore {
   /** Remove every stored pack not named. Returns how many were removed. */
   retain(names: string[]): number {
     const keep = new Set(names)
-    const stale = (this.sql.exec('SELECT name FROM mp_packs').toArray() as Array<{ name: string }>).map((row) => row.name).filter((name) => !keep.has(name))
+    const stale = (this.sql.exec('SELECT name FROM mp_packs').toArray() as Array<{ name: string }>).map((row) => row.name).filter((name) => !keep.has(name) && !name.startsWith('wp-admin/'))
     if (stale.length) {
       this.atomically(() => {
         for (const name of stale) {
