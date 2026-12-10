@@ -43,8 +43,8 @@ php -S "$listen" -t wordpress router.php > php-server.log 2>&1 &
 server=$!
 trap 'kill $server 2>/dev/null || true' EXIT
 for _ in $(seq 1 40); do curl -fs -o /dev/null "$address/" && break; sleep 0.5; done
-home="$(curl -fsSL "$address/")"
-echo "$home" | grep -q "Saved across restarts" || { echo "FAIL: the post made on MonPress is not on the stock WordPress site"; tail -20 php-server.log; exit 1; }
+curl -fsSL "$address/" -o restored-home.html
+grep -Fq "Saved across restarts" restored-home.html || { echo "FAIL: the post made on MonPress is not on the stock WordPress site"; tail -20 php-server.log; exit 1; }
 upload="$(curl -fsS "$address/wp-content/uploads/$(date -u +%Y/%m)/hello.txt" || true)"
 test "$upload" = "uploaded bytes" || { echo "FAIL: the upload made on MonPress is not on the stock WordPress site"; exit 1; }
 echo "PASS  the export runs on stock WordPress $version with MySQL: the post and the upload made on MonPress are there"
