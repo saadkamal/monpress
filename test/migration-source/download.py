@@ -25,6 +25,18 @@ response = post("/wp-login.php", {
     "testcookie": 1, "redirect_to": base + "/wp-admin/",
 })
 assert "wp-admin" in response.url
+if sys.argv[1] != "--expect-failure":
+    editor = urllib.request.build_opener(urllib.request.HTTPCookieProcessor(http.cookiejar.CookieJar()))
+    editor.open(base + "/wp-login.php").read()
+    editor_password = hashlib.sha256((os.environ["MONPRESS_SOURCE_PASS"] + "editor").encode()).hexdigest()
+    editor.open(base + "/wp-login.php", urllib.parse.urlencode({
+        "log": "migrationeditor", "pwd": editor_password, "testcookie": 1, "redirect_to": base + "/wp-admin/"
+    }).encode()).read()
+    try:
+        editor.open(base + "/wp-admin/admin-post.php", b"action=monpress_migration_download")
+        raise AssertionError("Source accepted a download from an editor")
+    except urllib.error.HTTPError as error:
+        assert error.code == 403 and b"An administrator must start" in error.read()
 page = browser.open(base + "/wp-admin/tools.php?page=migrate-to-monpress").read().decode()
 nonce = re.search(r'name="_wpnonce" value="([^"]+)"', page).group(1)
 try:

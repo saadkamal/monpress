@@ -97,6 +97,11 @@ final class Package {
 		$this->warnings[ $message ] = true;
 	}
 
+	private function blank_index( $file ) {
+		return 'index.php' === $file->getFilename() && $file->getSize() <= 100
+			&& preg_match( '~^\s*<\?php\s*(?:// Silence is golden\.?\s*)?(?:\?>\s*)?$~iD', file_get_contents( $file->getPathname() ) );
+	}
+
 	private function files( $directory, $kind, $relative = '' ) {
 		if ( is_link( $directory ) || ! is_dir( $directory ) || ! is_readable( $directory ) ) {
 			throw new \RuntimeException( "The {$kind}/{$relative} directory is missing, unreadable or a symbolic link." );
@@ -133,7 +138,7 @@ final class Package {
 				throw new \RuntimeException( "Could not read {$path}." );
 			}
 			if ( 'uploads' === $kind ) {
-				if ( 'index.php' === $name && $file->getSize() <= 100 && preg_match( '~^\s*<\?php\s*(?:// Silence is golden\.?\s*)?(?:\?>\s*)?$~iD', file_get_contents( $file->getPathname() ) ) ) {
+				if ( $this->blank_index( $file ) ) {
 					$this->warn( 'Blank upload-directory index placeholders are excluded.' );
 					continue;
 				}
@@ -142,10 +147,10 @@ final class Package {
 					throw new \RuntimeException( "Review {$path}: this upload type is outside the portable media allowlist. Move or handle it separately before retrying." );
 				}
 			} elseif ( '' === $relative ) {
-				if ( 'index.php' === $name ) {
+				if ( $this->blank_index( $file ) ) {
 					continue;
 				}
-				if ( 'plugins' !== $kind || ! preg_match( '/^[a-z0-9][a-z0-9._-]*\.php$/iD', $name ) ) {
+				if ( 'plugins' !== $kind || 'index.php' === strtolower( $name ) || ! preg_match( '/^[a-z0-9][a-z0-9._-]*\.php$/iD', $name ) ) {
 					throw new \RuntimeException( "Review {$path}: only standalone PHP plugins are supported outside an extension directory." );
 				}
 			}

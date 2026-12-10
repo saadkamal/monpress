@@ -45,7 +45,7 @@ foreach ( array( 'migrate-to-monpress/migrate-to-monpress.php', 'migration-ledge
 		throw new RuntimeException( $result->get_error_message() );
 	}
 }
-$editor = wp_insert_user( array( 'user_login' => 'migrationeditor', 'user_email' => 'editor@example.invalid', 'display_name' => 'Migration Editor', 'role' => 'editor', 'user_pass' => wp_generate_password() ) );
+$editor = wp_insert_user( array( 'user_login' => 'migrationeditor', 'user_email' => 'editor@example.invalid', 'display_name' => 'Migration Editor', 'role' => 'editor', 'user_pass' => hash( 'sha256', getenv( 'MONPRESS_SOURCE_PASS' ) . 'editor' ) ) );
 $pixel = base64_decode( 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/6f0AAAAASUVORK5CYII=' );
 $file = wp_upload_bits( 'migration-pixel.png', null, $pixel, '2025/01' );
 $image = wp_insert_attachment( array( 'post_mime_type' => 'image/png', 'post_title' => 'Migration pixel', 'post_status' => 'inherit', 'guid' => $file['url'] ), $file['file'] );
