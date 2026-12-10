@@ -16,6 +16,7 @@ import { verifyToken } from './tokens.ts'
 import { cookieValue, frameSafeCookie, previewCookie, previewLink } from './cookies.ts'
 import { siteBaseUrl, sitePathname } from './site-url.ts'
 import { staticType } from './static-files.ts'
+import { cachedStatic } from './static-cache.ts'
 import type { Env } from './site.ts'
 import { cloudflareClock } from './cloudflare-clock.ts'
 
@@ -41,16 +42,6 @@ function withFrameSafeCookies(response: Response, secure: boolean): Response {
   headers.delete('set-cookie')
   for (const line of cookies) headers.append('set-cookie', frameSafeCookie(line))
   return new Response(response.body, { status: response.status, statusText: response.statusText, headers })
-}
-
-/** A public site's stylesheets, scripts, images and fonts are kept at Cloudflare's edge, so most never reach the site. */
-async function cachedStatic(request: Request, ctx: ExecutionContext, load: () => Promise<Response>): Promise<Response> {
-  const cache = (caches as unknown as { default: Cache }).default
-  const hit = await cache.match(request)
-  if (hit) return hit
-  const response = await load()
-  if (response.ok && response.headers.has('x-monpress-static')) ctx.waitUntil(cache.put(request, response.clone()))
-  return response
 }
 
 export default {
@@ -85,7 +76,7 @@ export default {
       return new Response(response.body, { status: response.status, statusText: response.statusText, headers })
     }
     if (request.method === 'GET' && !request.headers.has('cookie') && staticType(path)) {
-      return cachedStatic(request, ctx, () => site.fetch(request))
+      return cachedStatic(request, env.SITE_ID, ctx, () => site.fetch(request))
     }
     return withFrameSafeCookies(await site.fetch(request), base.protocol === 'https:')
   },
