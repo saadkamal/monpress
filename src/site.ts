@@ -19,7 +19,7 @@ import { FileStore } from './file-store.ts'
 import { createPhpRuntime, phpHeapTop, PHP_ENV_DEFAULTS, PHP_VERSION } from './php-runtime.ts'
 import { PHP_RELEASE } from './php-release.ts'
 import { phpIniEntries } from './php-ini.ts'
-import { signToken, verifyToken, wordpressSalts } from './tokens.ts'
+import { rejectUnauthorizedOps, signToken, verifyToken, wordpressSalts } from './tokens.ts'
 import { previewCookie } from './cookies.ts'
 import { siteBaseUrl, sitePathname } from './site-url.ts'
 import { defaultAdminEmail, projectCodePath } from './paths.ts'
@@ -34,7 +34,7 @@ import platformPlugin from './mu-plugins/monpress-platform.php'
 import updatesPlugin from './mu-plugins/monpress-updates.php'
 import exportLibrary from './php/export.php'
 import importLibrary from './php/import.php'
-import { inspectPackage, MAX_PACKAGE_BYTES, stagePackage } from './migration-package.ts'
+import { inspectPackage, isMigrationUpload, MAX_PACKAGE_BYTES, rejectMigrationUpload, stagePackage } from './migration-package.ts'
 import { MigrationStore } from './migration-store.ts'
 
 export const MONPRESS_VERSION = '0.1.0'
@@ -706,10 +706,9 @@ export class Site extends DurableObject<Env> {
   // ---------------------------------------------------------------- ops (control plane)
 
   private async ops(request: Request): Promise<Response> {
-    if (request.method !== 'POST') return json({ error: 'POST only' }, 405)
-    const bearer = request.headers.get('authorization')?.replace(/^Bearer\s+/i, '') ?? ''
-    if (!(await verifyToken(this.env.SITE_SECRET, bearer, 'ops', this.env.SITE_ID))) return json({ error: 'Not allowed' }, 403)
-    if (request.headers.get('content-type')?.split(';')[0]?.trim().toLowerCase() === 'application/zip') {
+    const rejection = await rejectUnauthorizedOps(request, this.env.SITE_SECRET, this.env.SITE_ID)
+    if (rejection) return rejection
+    if (isMigrationUpload(request)) {
       return this.exclusive(() => this.importSite(request))
     }
     let body: Record<string, unknown>
@@ -816,16 +815,20 @@ export class Site extends DurableObject<Env> {
   /** Only an authenticated operator can import executable WordPress code. Publish the database, code,
    * uploads and receipt together; ordinary traffic never sees a partial site. */
   private async importSite(request: Request): Promise<Response> {
-    if (this.env.VISIBILITY === 'public') return json({ error: 'Create a fresh private site for this package.' }, 409)
-    if (this.meta('installed') && !this.imported) return json({ error: 'This site is already installed. Create a fresh private site.' }, 409)
-    if (Number(request.headers.get('content-length')) > MAX_PACKAGE_BYTES) return json({ error: 'Migration ZIP exceeds 24 MiB.' }, 413)
+    const targetUrl = this.siteBase().href
+    const invalid = rejectMigrationUpload(request, targetUrl, this.env.VISIBILITY)
+    if (invalid) return invalid
     let bytes = await outboundBody(new Response(request.body), MAX_PACKAGE_BYTES + 1)
     if (bytes.length > MAX_PACKAGE_BYTES) return json({ error: 'Migration ZIP exceeds 24 MiB.' }, 413)
+    if (this.meta('installed') && !this.imported) return json({ error: 'This site is already installed. Create a fresh private site.' }, 409)
     const sha256 = await sha256Hex(bytes)
     if (this.env.IMPORT_PACKAGE_SHA256 && this.env.IMPORT_PACKAGE_SHA256 !== sha256) return json({ error: 'This project is reserved for a different migration package.' }, 409)
     const previous = this.meta('migration_receipt')
     if (previous) {
       const receipt = JSON.parse(previous)
+      if (request.headers.has('x-monpress-target-url') && receipt.targetUrl !== targetUrl) {
+        return json({ error: 'This copy was imported using a different site address.' }, 409)
+      }
       return receipt.sha256 === sha256 ? json(receipt) : json({ error: 'This site already contains a different migration.' }, 409)
     }
     if (this.booting || this.meta('manifest') || this.sql.exec('SELECT 1 FROM mp_code LIMIT 1').toArray().length) {
@@ -850,7 +853,7 @@ export class Site extends DurableObject<Env> {
             require '/internal/monpress/import.php';
             echo json_encode(monpress_import_database('/tmp/monpress-migration', '/tmp/monpress-import.sqlite', getenv('MONPRESS_TARGET_URL'), null, true));
           } catch (Throwable $e) { echo json_encode(['error' => $e->getMessage()]); }`,
-        env: { MONPRESS_TARGET_URL: this.siteBase().href.slice(0, -1), DOCUMENT_ROOT: DOCROOT },
+        env: { MONPRESS_TARGET_URL: targetUrl.slice(0, -1), DOCUMENT_ROOT: DOCROOT },
       })
       let db
       try { db = JSON.parse(result.text) } catch { throw new Error('Database conversion did not finish. Check the source schema and the target WordPress version.') }
@@ -865,7 +868,7 @@ export class Site extends DurableObject<Env> {
       for (const theme of [db.template, db.stylesheet]) {
         if (!paths.has('wp-content/themes/' + theme + '/style.css')) throw new Error('Package is missing an active theme: ' + theme)
       }
-      const receipt = { ...db, sha256, files: paths.size, bytes: archive.total, warnings: archive.manifest.warnings }
+      const receipt = { ...db, sha256, targetUrl, files: paths.size, bytes: archive.total, warnings: archive.manifest.warnings }
       const output = fs.lookupPath('/tmp/monpress-import.sqlite').node
       if (!output.contents || !output.usedBytes) throw new Error('The database importer produced an empty file.')
       const database = output.contents.subarray(0, output.usedBytes)

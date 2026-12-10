@@ -76,6 +76,15 @@ export async function verifyToken(secret: string, token: string, purpose: TokenP
   return claims
 }
 
+/** Check an ops request using headers alone, before forwarding or reading a site package. */
+export async function rejectUnauthorizedOps(request: Request, secret: string, siteId: string): Promise<Response | null> {
+  const headers = { 'cache-control': 'no-store' }
+  if (request.method !== 'POST') return Response.json({ error: 'POST only' }, { status: 405, headers })
+  const bearer = request.headers.get('authorization')?.replace(/^Bearer\s+/i, '') ?? ''
+  if (await verifyToken(secret, bearer, 'ops', siteId)) return null
+  return Response.json({ error: 'Not allowed' }, { status: 403, headers })
+}
+
 /** WordPress's eight keys and salts, derived from the site secret so they are unique per site and never stored. */
 export async function wordpressSalts(secret: string): Promise<Record<string, string>> {
   const names = ['AUTH_KEY', 'SECURE_AUTH_KEY', 'LOGGED_IN_KEY', 'NONCE_KEY', 'AUTH_SALT', 'SECURE_AUTH_SALT', 'LOGGED_IN_SALT', 'NONCE_SALT']

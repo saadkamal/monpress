@@ -10,6 +10,23 @@ const DIGEST = /^[a-f0-9]{64}$/
 const MEDIA = /\.(?:jpe?g|jpe|png|gif|webp|avif|heic|heif|ico|mp3|m4a|ogg|oga|wav|flac|mp4|m4v|mov|webm|ogv|pdf|docx?|xlsx?|pptx?|odt|ods|odp|txt|csv|vtt|woff2?|ttf|otf)$/i
 const EXECUTABLE = /\.(?:php\d*|phtml|phar|phps|pht|pgif|shtml|cgi|pl|py|html?|js|svg)(?:\.|$)/i
 
+export function isMigrationUpload(request: Request) {
+  return request.headers.get('content-type')?.split(';')[0]?.trim().toLowerCase() === 'application/zip'
+}
+
+export function rejectMigrationUpload(request: Request, targetUrl: string, visibility?: string): Response | null {
+  const headers = { 'cache-control': 'no-store' }
+  if (visibility === 'public') return Response.json({ error: 'Create a fresh private site for this package.' }, { status: 409, headers })
+  const expected = request.headers.get('x-monpress-target-url')
+  if (expected !== null && expected !== targetUrl) {
+    return Response.json({ error: 'The destination address changed. Verify the canonical site URL before importing.' }, { status: 409, headers })
+  }
+  if (Number(request.headers.get('content-length')) > MAX_PACKAGE_BYTES) {
+    return Response.json({ error: 'Migration ZIP exceeds 24 MiB.' }, { status: 413, headers })
+  }
+  return null
+}
+
 interface PackageFile { path: string; size: number; sha256: string }
 interface PackageTable { name: string; rowsFile: string; rowCount: number; sha256: string }
 export interface MigrationManifest {

@@ -12,9 +12,10 @@
  * a page added to it lands inside the token: MonstarX's preview pane did exactly that, and every WordPress preview on
  * UAT showed "Coming soon" — 20 November 2026.)
  */
-import { verifyToken } from './tokens.ts'
+import { rejectUnauthorizedOps, verifyToken } from './tokens.ts'
 import { cookieValue, frameSafeCookie, previewCookie, previewLink } from './cookies.ts'
 import { siteBaseUrl, sitePathname } from './site-url.ts'
+import { isMigrationUpload, rejectMigrationUpload } from './migration-package.ts'
 import { staticType } from './static-files.ts'
 import type { Env } from './site.ts'
 import { cloudflareClock } from './cloudflare-clock.ts'
@@ -72,6 +73,15 @@ export default {
       return new Response(request.method === 'HEAD' ? null : object.body, { headers: {
         'content-type': 'application/zip', 'content-disposition': 'attachment; filename="migrate-to-monpress.zip"', 'x-content-type-options': 'nosniff',
       } })
+    }
+    if (path === '/_monpress/ops') {
+      // Reject at ingress before starting a streaming upload to the Durable Object.
+      const rejection = await rejectUnauthorizedOps(request, env.SITE_SECRET, env.SITE_ID)
+      if (rejection) return rejection
+      if (isMigrationUpload(request)) {
+        const invalid = rejectMigrationUpload(request, base.href, env.VISIBILITY)
+        if (invalid) return invalid
+      }
     }
     const site = env.SITE.get(env.SITE.idFromName('site'))
     // Sign-in links and control-plane calls carry their own signed tokens.

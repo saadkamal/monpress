@@ -10,21 +10,26 @@ export async function testMigration(zipPath: string, base: string, bearer: strin
   const bytes = new Uint8Array(readFileSync(zipPath))
   const digest = await sha256Hex(bytes)
   const url = base + '/_monpress/ops'
-  const post = (body: Uint8Array, token = bearer) => fetch(url, { method: 'POST', headers: {
-    'content-type': 'application/zip', authorization: 'Bearer ' + token,
+  const post = (body: Uint8Array, token = bearer, target = base + '/') => fetch(url, { method: 'POST', headers: {
+    'content-type': 'application/zip', authorization: 'Bearer ' + token, 'x-monpress-target-url': target,
   }, body })
   const plugin = await fetch(base + '/_monpress/migration-plugin.zip')
   assert.equal(plugin.status, 200)
   assert.ok(unzipSync(new Uint8Array(await plugin.arrayBuffer()))['migrate-to-monpress/migrate-to-monpress.php'])
   assert.equal((await fetch(base + '/')).status, 403)
   assert.equal((await ops({ op: 'php', code: '<?php echo 1;' })).status, 409)
-  assert.equal((await post(bytes, 'invalid')).status, 403)
+  const rejected = await post(bytes, 'invalid')
+  assert.equal(rejected.status, 403, 'unsigned full-size upload')
+  assert.deepEqual(await rejected.json(), { error: 'Not allowed' })
+  assert.equal((await ops({ op: 'status' })).body.migration, null)
+  assert.equal((await post(bytes, bearer, base + '/wrong/')).status, 409)
   assert.equal((await post(new Uint8Array([1]))).status, 409)
   const response = await post(bytes)
   const text = await response.text()
   assert.equal(response.status, 200, text)
   const receipt = JSON.parse(text)
   assert.equal(receipt.sha256, digest)
+  assert.equal(receipt.targetUrl, base + '/')
   assert.ok(receipt.tables >= 13 && receipt.files > 0 && receipt.rows > 0)
   assert.deepEqual(receipt.activePlugins, ['migration-ledger/migration-ledger.php'])
   assert.equal(receipt.stylesheet, 'migration-journal')
