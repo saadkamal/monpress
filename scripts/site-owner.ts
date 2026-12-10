@@ -15,5 +15,5 @@ export async function ownerRequest(purpose: 'login' | 'ops') {
     p: purpose, s: site, exp: Math.floor(Date.now() / 1000) + 120, n: randomUUID(),
     ...(purpose === 'login' ? { r: new URL('wp-admin/', base).pathname } : {}),
   })
-  return { url: new URL('_monpress/' + purpose, base), token }
+  return { url: new URL('_monpress/' + purpose, base), token, base }
 }

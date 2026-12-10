@@ -25,14 +25,42 @@ jobs:
       - run: node --test test/changelog.mjs scripts/check-tagged-release-notes.mjs
       - run: npm ci --ignore-scripts
       - run: node scripts/init-local.mjs
+      - run: php test/migration-database.php
       - run: npm run typecheck
       - run: npm test
       - run: npm run catalog
       - run: npm run build
+      - name: Export a native WordPress and MySQL site with the migration plugin
+        env:
+          MYSQL_PASSWORD: local-ci-only
+        run: bash test/migration-source.sh "${{ runner.temp }}/migration-source.zip"
       - run: npm run test:live
         env:
+          MONPRESS_MIGRATION_IN: ${{ runner.temp }}/migration-source.zip
           MONPRESS_EXPORT_OUT: ${{ runner.temp }}/monpress-export.zip
       - name: Restore the export on native WordPress and MySQL
         env:
           MYSQL_PASSWORD: local-ci-only
         run: bash test/portable.sh "${{ runner.temp }}/monpress-export.zip" http://localhost:8791
+
+  mariadb-migration:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    services:
+      mariadb:
+        image: mariadb:11.4.14
+        env:
+          MARIADB_ROOT_PASSWORD: local-ci-only
+        ports: ['3306:3306']
+        options: --health-cmd="healthcheck.sh --connect --innodb_initialized" --health-interval=5s --health-timeout=5s --health-retries=20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci --ignore-scripts
+      - name: Export a native WordPress and MariaDB site through wp-admin
+        env:
+          MYSQL_PASSWORD: local-ci-only
+        run: bash test/migration-source.sh "${{ runner.temp }}/mariadb-migration-source.zip"

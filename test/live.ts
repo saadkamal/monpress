@@ -15,6 +15,8 @@ import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { getCACertificates, setDefaultCACertificates } from 'node:tls'
 import { signToken } from '../src/tokens.ts'
+import { testMigration } from './migration-live.ts'
+import { sha256Hex } from '../src/pack-format.ts'
 import { PHP_RELEASE } from '../src/php-release.ts'
 import { testDirectoryInstall, testPluginInstaller } from './admin-plugins.ts'
 import { testUpdateScreen } from './admin-updates.ts'
@@ -284,6 +286,19 @@ async function main() {
       },
     })
     await testCron(mount)
+    const fixture = process.env.MONPRESS_MIGRATION_IN
+    if (fixture) {
+      await stop(server)
+      const storage = path.join(state, 'migration-site')
+      const digest = await sha256Hex(new Uint8Array(readFileSync(fixture)))
+      const vars = { ...secureSite, SITE_URL: mount, IMPORT_PACKAGE_SHA256: digest }
+      server = await start(vars, true, storage)
+      const token = await signToken(SECRET, { p: 'ops', s: SITE, exp: Math.floor(Date.now() / 1000) + 300 })
+      await testMigration(fixture, mount, token, user => login(user, mount), body => ops(body, mount), async () => {
+        await stop(server)
+        server = await start(vars, true, storage)
+      })
+    }
   } finally {
     await stop(server)
   }

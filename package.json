@@ -13,6 +13,8 @@
     "test": "vitest run",
     "test:live": "node test/live.ts",
     "admin-link": "node --env-file=.dev.vars scripts/admin-link.ts",
+    "import-site": "node --env-file=.dev.vars scripts/import-site.ts",
+    "migration-plugin": "node scripts/build-migration-plugin.mjs",
     "export-site": "node --env-file=.dev.vars scripts/export.ts"
   },
   "dependencies": {

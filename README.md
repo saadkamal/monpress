@@ -19,6 +19,10 @@ Give your terminal-capable agent this prompt to deploy a private WordPress site 
 
 For a laptop trial, follow [Run locally](#run-locally). Browse the [MonPress docs](https://monpress.org/docs/), [FAQ](https://monpress.org/docs/faq/), [agent index](https://monpress.org/llms.txt), or [full manual](https://monpress.org/llms-full.txt).
 
+## Bring an existing WordPress site
+
+Install **Migrate to MonPress** in the source site’s wp-admin to move its database, themes, plugins and uploads to a fresh private Worker. Verify the copy before switching traffic. [Migration instructions, compatibility and package limits](docs/migrate-a-site.md).
+
 ## Try the hosted version
 
 MonstarX uses MonPress in production. Sign in, start a project, describe a site and mention **WordPress**. Choose **Build a WordPress site**, then use **WordPress admin** to edit content. Under **Site**, publish it, make it private again, or download the WordPress package. [Hosted WordPress guide](https://docs.monstarx.com/build/wordpress-sites/)

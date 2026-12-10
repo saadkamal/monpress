@@ -12,9 +12,10 @@
  * a page added to it lands inside the token: MonstarX's preview pane did exactly that, and every WordPress preview on
  * UAT showed "Coming soon" — 20 November 2026.)
  */
-import { verifyToken } from './tokens.ts'
+import { rejectUnauthorizedOps, verifyToken } from './tokens.ts'
 import { cookieValue, frameSafeCookie, previewCookie, previewLink } from './cookies.ts'
 import { siteBaseUrl, sitePathname } from './site-url.ts'
+import { isMigrationUpload, rejectMigrationUpload } from './migration-package.ts'
 import { staticType } from './static-files.ts'
 import type { Env } from './site.ts'
 import { cloudflareClock } from './cloudflare-clock.ts'
@@ -62,6 +63,25 @@ export default {
     if (path === null) return new Response('Not found', { status: 404 })
     if (url.pathname === base.pathname.slice(0, -1)) {
       return new Response(null, { status: 308, headers: { location: base.href + url.search, 'cache-control': 'no-store', 'referrer-policy': 'no-referrer' } })
+    }
+    // The exporter contains only public plugin source. It can be downloaded before installing the destination.
+    if (path === '/_monpress/migration-plugin.zip' && ['GET', 'HEAD'].includes(request.method)) {
+      const object = env.CATALOG
+        ? await env.CATALOG.get('migrate-to-monpress.zip')
+        : await env.ASSETS?.fetch(new Request('https://catalog.monpress/migrate-to-monpress.zip'))
+      if (!object || (object instanceof Response && !object.ok)) return new Response('Build or update the MonPress code catalog to download the plugin.', { status: 404 })
+      return new Response(request.method === 'HEAD' ? null : object.body, { headers: {
+        'content-type': 'application/zip', 'content-disposition': 'attachment; filename="migrate-to-monpress.zip"', 'x-content-type-options': 'nosniff',
+      } })
+    }
+    if (path === '/_monpress/ops') {
+      // Reject at ingress before starting a streaming upload to the Durable Object.
+      const rejection = await rejectUnauthorizedOps(request, env.SITE_SECRET, env.SITE_ID)
+      if (rejection) return rejection
+      if (isMigrationUpload(request)) {
+        const invalid = rejectMigrationUpload(request, base.href, env.VISIBILITY)
+        if (invalid) return invalid
+      }
     }
     const site = env.SITE.get(env.SITE.idFromName('site'))
     // Sign-in links and control-plane calls carry their own signed tokens.
