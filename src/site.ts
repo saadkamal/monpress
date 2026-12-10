@@ -33,6 +33,9 @@ import offloadMediaPlugin from './mu-plugins/monpress-offload-media.php'
 import platformPlugin from './mu-plugins/monpress-platform.php'
 import updatesPlugin from './mu-plugins/monpress-updates.php'
 import exportLibrary from './php/export.php'
+import importLibrary from './php/import.php'
+import { inspectPackage, MAX_PACKAGE_BYTES, stagePackage } from './migration-package.ts'
+import { MigrationStore } from './migration-store.ts'
 
 export const MONPRESS_VERSION = '0.1.0'
 
@@ -48,6 +51,8 @@ export interface Env {
   SITE_SECRET: string
   /** The public WordPress URL including its installation path. Defaults to the request's origin. */
   SITE_URL?: string
+  /** Reserve this new private site for one migration package, even if a preview opens early. */
+  IMPORT_PACKAGE_SHA256?: string
   SITE_TITLE?: string
   SITE_LANGUAGE?: string
   /** Set to 'off' to disable MonPress update metadata checks in wp-admin. */
@@ -148,6 +153,8 @@ export class Site extends DurableObject<Env> {
   private deferred: Array<{ url: string; method: string; headers: Record<string, string>; body?: Uint8Array }> = []
   private nextCron = 0
   private cronRanAt = 0
+  private imported = false
+  private importing = false
   private origin = ''
   private lazyStats: LazyStats = { loadedFiles: 0, loadedBytes: 0 }
   private bootMs = 0
@@ -159,6 +166,7 @@ export class Site extends DurableObject<Env> {
     super(ctx, env)
     this.sql.exec('CREATE TABLE IF NOT EXISTS mp_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)')
     this.sql.exec('CREATE TABLE IF NOT EXISTS mp_code (path TEXT PRIMARY KEY, data BLOB NOT NULL)')
+    this.imported = this.meta('migration_receipt') !== null
     this.packs = new PackStore(this.sql, (work) => this.ctx.storage.transactionSync(work))
   }
 
@@ -217,23 +225,28 @@ export class Site extends DurableObject<Env> {
     return siteBaseUrl(this.env.SITE_URL || this.origin)
   }
 
-  private boot(): Promise<PHPRequestHandler> {
-    this.booting ??= this.bootOnce().catch((error) => {
+  private boot(forImport = false): Promise<PHPRequestHandler> {
+    if (!forImport && this.env.IMPORT_PACKAGE_SHA256 && !this.imported) throw new Error('Waiting for the migration package.')
+    this.booting ??= this.bootOnce(forImport).catch((error) => {
       this.booting = null
       throw error
     })
     return this.booting
   }
 
-  private async bootOnce(): Promise<PHPRequestHandler> {
+  private async bootOnce(forImport: boolean): Promise<PHPRequestHandler> {
     const started = Date.now()
     const catalog = await this.catalog()
-    const manifest = await this.manifest(catalog)
+    const importedComponents: string[] = JSON.parse(this.meta('migration_components') ?? '[]')
+    const overrides = new Set(importedComponents)
+    const manifest = (await this.manifest(catalog)).filter(entry =>
+      entry.kind === 'core' || !overrides.has((entry.kind === 'theme' ? 'themes/' : 'plugins/') + entry.slug))
+
     // The site's packs live in its own storage (pack-store.ts). A pack it does not have yet is copied in from the catalog,
     // one at a time, before PHP starts: at most one pack is in memory then, never all of them beside PHP.
     const names = manifest.flatMap((entry) => entry.packs)
     for (const name of names) if (!this.packs.has(name)) this.packs.import(name, await this.readVerified(name))
-    this.packs.retain(names)
+    this.packs.retain([...names, ...importedComponents.map(key => 'migration/' + key)])
     const packs = manifest.map((entry) => ({ entry, packs: entry.packs.map((name) => this.packs.open(name)) }))
     const [sqliteZip, salts] = await Promise.all([this.readVerified(catalog.sqlite), wordpressSalts(this.env.SITE_SECRET)])
 
@@ -285,6 +298,14 @@ export class Site extends DurableObject<Env> {
               this.staticIndex.add(pack, mountPoint.slice(DOCROOT.length))
             }
           }
+          for (const component of importedComponents) {
+            const name = 'migration/' + component
+            if (!this.packs.has(name)) continue  // Directory plugins are mounted by AdminPlugins and remain updatable.
+            const pack = this.packs.open(name)
+            const mount = mountPointFor(pack.index.kind)
+            mountPack(FS, pack, mount, this.lazyStats, this.loadedFiles)
+            this.staticIndex.add(pack, mount.slice(DOCROOT.length))
+          }
           this.mountProjectCode(FS)
           this.plugins = new AdminPlugins(FS, this.packs, this.loadedFiles)
           FS.mkdirTree(`${DOCROOT}/wp-content/mu-plugins`)
@@ -297,6 +318,7 @@ export class Site extends DurableObject<Env> {
           // Outside the document root: only the control plane's export runs it.
           FS.mkdirTree('/internal/monpress')
           FS.writeFile('/internal/monpress/export.php', exportLibrary)
+          FS.writeFile('/internal/monpress/import.php', importLibrary)
           this.writeDatabasePath(FS)
           const memfs = FS.lookupPath('/').node.mount.type
           const store = new FileStore(this.sql, FS, PERSISTED_ROOTS, this.lazyStats)
@@ -307,14 +329,14 @@ export class Site extends DurableObject<Env> {
       },
     })
 
-    if (this.meta('installed') !== '1') await this.install(handler)
+    if (this.meta('installed') !== '1') await this.install(handler, !forImport)
     this.bootMs = Date.now() - started
     console.log(`[monpress] booted ${this.env.SITE_ID} in ${this.bootMs} ms, PHP memory ${((this.wasmMemory?.buffer.byteLength ?? 0) / 1048576).toFixed(1)} MiB`)
     return handler
   }
 
   /** WordPress's own installer, with this site's title, owner email and a random administrator password. */
-  private async install(handler: PHPRequestHandler) {
+  private async install(handler: PHPRequestHandler, persist: boolean) {
     const form = new URLSearchParams({
       language: this.env.SITE_LANGUAGE || '',
       weblog_title: this.env.SITE_TITLE || 'My Site',
@@ -339,8 +361,10 @@ export class Site extends DurableObject<Env> {
       update_option('permalink_structure', '/%postname%/');
       flush_rewrite_rules(false);
       echo 'ok';`, handler)
-    this.store!.persist()
-    this.setMeta('installed', '1')
+    if (persist) {
+      this.store!.persist()
+      this.setMeta('installed', '1')
+    }
   }
 
   /**
@@ -387,6 +411,7 @@ export class Site extends DurableObject<Env> {
       case 'monpress.http.target':
         return JSON.stringify(httpTarget(message.url, typeof message.base === 'string' ? message.base : undefined))
       case 'monpress.http.dns':
+        if (this.privateMigration()) return JSON.stringify([])
         return JSON.stringify(await resolveHttpHost(String(message.host)))
       case 'monpress.http':
         return JSON.stringify(await this.outbound(message as never))
@@ -417,8 +442,13 @@ export class Site extends DurableObject<Env> {
     }
   }
 
+  private privateMigration() {
+    return this.importing || (this.imported && this.env.VISIBILITY !== 'public')
+  }
+
   private async outbound(message: { url: string; method: string; headers: Record<string, string>; body: string | null; timeout: number; followRedirects: boolean; blocking: boolean; limitResponseSize?: number | null }) {
     try {
+      if (this.privateMigration()) return { error: 'External requests are paused on this private migration preview.' }
       const canonical = httpTarget(message.url)
       if (!canonical) return { error: 'A valid HTTP URL is required.' }
       const target = new URL(canonical.url)
@@ -463,6 +493,7 @@ export class Site extends DurableObject<Env> {
    * message's Content-Type), `replyTo` and `fromName` from its headers.
    */
   private async sendMail(message: Record<string, unknown>): Promise<{ sent: boolean; error?: string }> {
+    if (this.privateMigration()) return { sent: false, error: 'Mail is paused on this private migration preview.' }
     if (!this.env.MAIL_URL) return { sent: false, error: 'Email is not set up for this site.' }
     const payload = mailPayload(message)
     if (!payload.to.length) return { sent: false, error: 'The message has no recipient.' }
@@ -531,7 +562,7 @@ export class Site extends DurableObject<Env> {
   private afterRequest() {
     const evicted = this.loadedFiles.trim(LOADED_CODE_BUDGET)
     if (evicted) this.lazyStats.evictedFiles = (this.lazyStats.evictedFiles ?? 0) + evicted
-    if (this.nextCron > 0) {
+    if (this.nextCron > 0 && !this.privateMigration()) {
       // Due events are run 30 s after a request at the soonest. Still due right after a run (an event that fails every
       // time, or WordPress's own lock held by a run that died), they are tried again in a few minutes, not every 30 s.
       const overdue = this.nextCron * 1000 <= Date.now()
@@ -557,6 +588,7 @@ export class Site extends DurableObject<Env> {
    * every site was woken (and booted) every 30 seconds for nothing (UAT, 20 November 2026).
    */
   private async runCron() {
+    if (this.privateMigration() || (this.env.IMPORT_PACKAGE_SHA256 && !this.imported)) return
     await this.exclusive(async () => {
       await this.phpRequest(new Request(new URL('wp-cron.php', this.siteBase())))
     })
@@ -574,8 +606,10 @@ export class Site extends DurableObject<Env> {
     this.origin ||= url.origin
     const pathname = sitePathname(url.pathname, this.siteBase())
     if (pathname === null) return new Response('Not found', { status: 404 })
-    if (pathname === '/_monpress/login') return this.login(request, url)
     if (pathname === '/_monpress/ops') return this.ops(request)
+    if (this.env.IMPORT_PACKAGE_SHA256 && !this.imported) return json({ error: 'Waiting for the migration package.' }, 409)
+    if (pathname === '/wp-cron.php' && this.privateMigration()) return new Response(null, { status: 204 })
+    if (pathname === '/_monpress/login') return this.login(request, url)
     if (request.method === 'GET' || request.method === 'HEAD') {
       const direct = await this.direct(pathname, request.method)
       if (direct) return direct
@@ -675,6 +709,9 @@ export class Site extends DurableObject<Env> {
     if (request.method !== 'POST') return json({ error: 'POST only' }, 405)
     const bearer = request.headers.get('authorization')?.replace(/^Bearer\s+/i, '') ?? ''
     if (!(await verifyToken(this.env.SITE_SECRET, bearer, 'ops', this.env.SITE_ID))) return json({ error: 'Not allowed' }, 403)
+    if (request.headers.get('content-type')?.split(';')[0]?.trim().toLowerCase() === 'application/zip') {
+      return this.exclusive(() => this.importSite(request))
+    }
     let body: Record<string, unknown>
     try {
       body = (await request.json()) as Record<string, unknown>
@@ -682,6 +719,7 @@ export class Site extends DurableObject<Env> {
       return json({ error: 'Send a JSON body' }, 400)
     }
     try {
+      if (this.env.IMPORT_PACKAGE_SHA256 && !this.imported && body.op !== 'status') return json({ error: 'Waiting for the migration package.' }, 409)
       if (body.op === 'export') return await this.exclusive(() => this.exportSite())
       // What the alarm does, on demand (tests, operators): it takes the site's turn itself, so it is not run inside one.
       if (body.op === 'cron') {
@@ -705,6 +743,7 @@ export class Site extends DurableObject<Env> {
           booted: handler !== null,
           bootMs: this.bootMs,
           installed: this.meta('installed') === '1',
+          migration: JSON.parse(this.meta('migration_receipt') ?? 'null'),
           manifest: JSON.parse(this.meta('manifest') ?? 'null'),
           storedBytes: this.store?.size() ?? null,
           lazy: this.lazyStats,
@@ -758,12 +797,95 @@ export class Site extends DurableObject<Env> {
       case 'manifest.set': {
         const manifest = body.manifest as ManifestEntry[]
         if (!Array.isArray(manifest) || !manifest.some((entry) => entry.kind === 'core')) throw new Error('A manifest needs WordPress core')
-        this.setMeta('manifest', JSON.stringify(manifest))
+        // An explicit operator selection replaces the imported copy of the same component.
+        const selected = new Set(manifest.filter(entry => entry.kind !== 'core')
+          .map(entry => (entry.kind === 'theme' ? 'themes/' : 'plugins/') + entry.slug))
+        const imported: string[] = JSON.parse(this.meta('migration_components') ?? '[]')
+        this.ctx.storage.transactionSync(() => {
+          this.setMeta('manifest', JSON.stringify(manifest))
+          if (imported.length) this.setMeta('migration_components', JSON.stringify(imported.filter(key => !selected.has(key))))
+        })
         this.reset()
         return { ok: true }
       }
       default:
         throw new Error(`Unknown op ${String(body.op)}`)
+    }
+  }
+
+  /** Only an authenticated operator can import executable WordPress code. Publish the database, code,
+   * uploads and receipt together; ordinary traffic never sees a partial site. */
+  private async importSite(request: Request): Promise<Response> {
+    if (this.env.VISIBILITY === 'public') return json({ error: 'Create a fresh private site for this package.' }, 409)
+    if (this.meta('installed') && !this.imported) return json({ error: 'This site is already installed. Create a fresh private site.' }, 409)
+    if (Number(request.headers.get('content-length')) > MAX_PACKAGE_BYTES) return json({ error: 'Migration ZIP exceeds 24 MiB.' }, 413)
+    let bytes = await outboundBody(new Response(request.body), MAX_PACKAGE_BYTES + 1)
+    if (bytes.length > MAX_PACKAGE_BYTES) return json({ error: 'Migration ZIP exceeds 24 MiB.' }, 413)
+    const sha256 = await sha256Hex(bytes)
+    if (this.env.IMPORT_PACKAGE_SHA256 && this.env.IMPORT_PACKAGE_SHA256 !== sha256) return json({ error: 'This project is reserved for a different migration package.' }, 409)
+    const previous = this.meta('migration_receipt')
+    if (previous) {
+      const receipt = JSON.parse(previous)
+      return receipt.sha256 === sha256 ? json(receipt) : json({ error: 'This site already contains a different migration.' }, 409)
+    }
+    if (this.booting || this.meta('manifest') || this.sql.exec('SELECT 1 FROM mp_code LIMIT 1').toArray().length) {
+      return json({ error: 'Import requires a fresh site without project code or an existing installation.' }, 409)
+    }
+    const staging = new MigrationStore(this.sql)
+    staging.clear()
+    try {
+      const archive = inspectPackage(bytes)
+      await stagePackage(bytes, archive, (path, data) => staging.write(path, data))
+      bytes = new Uint8Array(0)
+      this.importing = true
+      const handler = await this.boot(true)
+      const fs = this.FS!
+      staging.mountDatabaseInputs(fs, archive.sizes)
+      const php = await handler.getPrimaryPhp()
+      const result = await php.run({
+        code: `<?php
+          try {
+            define('SHORTINIT', true);
+            require '/wordpress/wp-load.php';
+            require '/internal/monpress/import.php';
+            echo json_encode(monpress_import_database('/tmp/monpress-migration', '/tmp/monpress-import.sqlite', getenv('MONPRESS_TARGET_URL'), null, true));
+          } catch (Throwable $e) { echo json_encode(['error' => $e->getMessage()]); }`,
+        env: { MONPRESS_TARGET_URL: this.siteBase().href.slice(0, -1), DOCUMENT_ROOT: DOCROOT },
+      })
+      let db
+      try { db = JSON.parse(result.text) } catch { throw new Error('Database conversion did not finish. Check the source schema and the target WordPress version.') }
+      if (db?.error) throw new Error(String(db.error).slice(0, 500))
+      if (result.exitCode !== 0 || !Number.isSafeInteger(db?.tables) || !Number.isSafeInteger(db.rows) || !Array.isArray(db.activePlugins)) {
+        throw new Error('The database importer returned an incomplete report.')
+      }
+      const paths = new Set(archive.manifest.files.map(file => file.path))
+      for (const plugin of db.activePlugins) {
+        if (!paths.has('wp-content/plugins/' + plugin)) throw new Error('Package is missing an active plugin: ' + plugin)
+      }
+      for (const theme of [db.template, db.stylesheet]) {
+        if (!paths.has('wp-content/themes/' + theme + '/style.css')) throw new Error('Package is missing an active theme: ' + theme)
+      }
+      const receipt = { ...db, sha256, files: paths.size, bytes: archive.total, warnings: archive.manifest.warnings }
+      const output = fs.lookupPath('/tmp/monpress-import.sqlite').node
+      if (!output.contents || !output.usedBytes) throw new Error('The database importer produced an empty file.')
+      const database = output.contents.subarray(0, output.usedBytes)
+      const databasePath = DOCROOT + '/wp-content/database/' + this.meta('db_folder') + '/.ht.sqlite'
+      this.ctx.storage.transactionSync(() => {
+        const components = staging.publish(archive.manifest, this.packs, databasePath, database)
+        this.setMeta('migration_components', JSON.stringify(components))
+        this.setMeta('installed', '1')
+        this.setMeta('migration_receipt', JSON.stringify(receipt))
+        staging.clear()
+      })
+      this.imported = true
+      return json(receipt)
+    } catch (error) {
+      staging.clear()
+      return json({ error: error instanceof Error ? error.message : 'Migration failed.' }, 422)
+    } finally {
+      this.importing = false
+      this.nextCron = 0
+      this.reset()
     }
   }
 

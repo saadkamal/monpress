@@ -63,6 +63,16 @@ export default {
     if (url.pathname === base.pathname.slice(0, -1)) {
       return new Response(null, { status: 308, headers: { location: base.href + url.search, 'cache-control': 'no-store', 'referrer-policy': 'no-referrer' } })
     }
+    // The exporter contains only public plugin source. It can be downloaded before installing the destination.
+    if (path === '/_monpress/migration-plugin.zip' && ['GET', 'HEAD'].includes(request.method)) {
+      const object = env.CATALOG
+        ? await env.CATALOG.get('migrate-to-monpress.zip')
+        : await env.ASSETS?.fetch(new Request('https://catalog.monpress/migrate-to-monpress.zip'))
+      if (!object || (object instanceof Response && !object.ok)) return new Response('Build or update the MonPress code catalog to download the plugin.', { status: 404 })
+      return new Response(request.method === 'HEAD' ? null : object.body, { headers: {
+        'content-type': 'application/zip', 'content-disposition': 'attachment; filename="migrate-to-monpress.zip"', 'x-content-type-options': 'nosniff',
+      } })
+    }
     const site = env.SITE.get(env.SITE.idFromName('site'))
     // Sign-in links and control-plane calls carry their own signed tokens.
     if (path === '/_monpress/login' || path === '/_monpress/ops') return withFrameSafeCookies(await site.fetch(request), base.protocol === 'https:')

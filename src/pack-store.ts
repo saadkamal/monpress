@@ -99,14 +99,17 @@ export class PackStore {
     }
   }
 
-  saveAdminPlugin(index: PackIndex, read: (path: string) => Uint8Array): void {
+  saveAdminPlugin(index: PackIndex, read: (path: string, size: number) => Uint8Array): void {
     this.checkAdminCapacity(index)
-    const name = 'wp-admin/' + index.slug
+    this.saveComponent('wp-admin/' + index.slug, index, read)
+  }
+
+  saveComponent(name: string, index: PackIndex, read: (path: string, size: number) => Uint8Array) {
     this.atomically(() => {
       this.sql.exec('DELETE FROM mp_pack_parts WHERE pack = ?', name)
       let size = 0
       for (const [path, length] of index.files) {
-        const data = read(path)
+        const data = read(path, length)
         if (length !== data.length) throw new Error('Plugin file size changed during installation.')
         size += length
         for (let offset = 0; offset < length; offset += PACK_PART_BYTES) {

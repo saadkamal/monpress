@@ -9,6 +9,8 @@
  * Nothing in WordPress is modified or left out: every file of the release is in a pack.
  */
 import { createHash } from 'node:crypto'
+import { execFileSync } from 'node:child_process'
+import { fileURLToPath } from 'node:url'
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import path from 'node:path'
 import { URL } from 'node:url'
@@ -139,6 +141,7 @@ async function main() {
   const sqlite = write('plugin', 'sqlite-database-integration', SQLITE_VERSION, sqliteZip, 'zip')
   console.log(`plugin sqlite-database-integration ${SQLITE_VERSION}: verified, ${sqlite}`)
 
+  execFileSync(process.execPath, [fileURLToPath(new URL('./build-migration-plugin.mjs', import.meta.url)), path.join(OUT, 'migrate-to-monpress.zip')])
   const catalog = { builtAt: new Date().toISOString(), core: CORE_VERSION, sqlite, defaultManifest: manifest }
   writeFileSync(path.join(OUT, 'catalog.json'), JSON.stringify(catalog, null, 2) + '\n')
   console.log(`catalog written to ${OUT}`)

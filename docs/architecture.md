@@ -107,3 +107,7 @@ happening instead of showing it.
 | `MAIL_URL`, `MAIL_TOKEN` | Where email goes |
 | `CATALOG` (R2) or `ASSETS` | The code catalog |
 | `PHP_INI`, `PHP_ENV` | JSON overrides for tuning. PHP sessions stay off whatever `PHP_INI` says (`src/php-ini.ts`), since WordPress uses its own login cookies |
+
+### Import a private migration package
+
+Send the site package as the raw body of a signed `POST <SITE_URL>/_monpress/ops` with `Content-Type: application/zip`. Stage checked entries privately, convert the compatible MySQL schema through WordPress’s SQLite driver, then install the new database, files, code packs and receipt in one storage transaction. A signed status request returns the receipt under `migration`. The import accepts a fresh private site. `IMPORT_PACKAGE_SHA256` optionally reserves it for the matching digest. [Create and verify a site package](migrate-a-site.md).
