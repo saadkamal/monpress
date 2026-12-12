@@ -4,6 +4,7 @@ Changes that Saad Kamal has merged into the public MonPress engine. Entries unde
 
 ## Unreleased
 
+- Migrate to MonPress 1.0.1 includes installation and privacy guidance in the plugin ZIP, supports translations on its export screen, and sends private download headers on older WordPress versions. Sites using bundled themes with Stylelint settings can now export them. ([#20](https://github.com/saadkamal/monpress/pull/20))
 - The native WordPress restore check now handles large home pages reliably. ([#19](https://github.com/saadkamal/monpress/pull/19))
 - Public images, stylesheets and scripts now load on Cloudflare Workers for Platforms when the default cache is disabled. Update the MonPress Worker to apply the fix. ([#17](https://github.com/saadkamal/monpress/pull/17))
 - Move a single WordPress site from MySQL or MariaDB into a fresh private MonPress installation. Install Migrate to MonPress in the source wp-admin, download a checked package, and import it with \`npm run import-site\`. The receipt compares table counts and identifies the active theme and plugins so you can verify the copy before switching traffic. ([#16](https://github.com/saadkamal/monpress/pull/16))
