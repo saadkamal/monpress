@@ -9,10 +9,10 @@ final class Database {
 
 	public function __construct( $wpdb ) {
 		if ( ! ( $wpdb->dbh instanceof \mysqli ) || ! preg_match( '/^[a-zA-Z0-9_]+$/D', $wpdb->prefix ) ) {
-			throw new \RuntimeException( 'This exporter requires a single-site MySQL or MariaDB database using mysqli and a standard table prefix.' );
+			fail_export( __( 'This exporter requires a single-site MySQL or MariaDB database using mysqli and a standard table prefix.', 'migrate-to-monpress' ) );
 		}
 		if ( $wpdb->users !== $wpdb->prefix . 'users' || $wpdb->usermeta !== $wpdb->prefix . 'usermeta' ) {
-			throw new \RuntimeException( 'Shared or custom WordPress user tables need a separate migration.' );
+			fail_export( __( 'Shared or custom WordPress user tables need a separate migration.', 'migrate-to-monpress' ) );
 		}
 		$this->db = $wpdb->dbh;
 		$this->prefix = $wpdb->prefix;
@@ -25,7 +25,7 @@ final class Database {
 			$result = false;
 		}
 		if ( false === $result ) {
-			throw new \RuntimeException( 'Could not read the database snapshot. Check database access and retry while schema changes are paused.' );
+			fail_export( __( 'Could not read the database snapshot. Check database access and retry while schema changes are paused.', 'migrate-to-monpress' ) );
 		}
 		return $result;
 	}
@@ -41,7 +41,7 @@ final class Database {
 
 	private static function identifier( $name ) {
 		if ( ! is_string( $name ) || ! preg_match( '/^[a-zA-Z0-9_]{1,64}$/D', $name ) ) {
-			throw new \RuntimeException( 'A database identifier uses characters outside the migration format.' );
+			fail_export( __( 'A database identifier uses characters outside the migration format.', 'migrate-to-monpress' ) );
 		}
 		return '`' . $name . '`';
 	}
@@ -61,13 +61,21 @@ final class Database {
 			foreach ( $defaults as $entry ) {
 				$value = $entry['COLUMN_DEFAULT'];
 				if ( null !== $value && 'NULL' !== $value && ! is_numeric( $value ) && ! preg_match( "/^'(?:[^']|'')*'$/sD", $value ) ) {
-					throw new \RuntimeException( "Expression default on {$table}.{$entry['COLUMN_NAME']} is not portable." );
+					fail_export( sprintf(
+						/* translators: 1: Database table name. 2: Database column name. */
+						__( 'Expression default on %1$s.%2$s is not portable.', 'migrate-to-monpress' ),
+						$table, $entry['COLUMN_NAME']
+					) );
 				}
 			}
 		}
 		$fields = $this->rows( 'SHOW FULL COLUMNS FROM ' . self::identifier( $table ) );
 		if ( count( $fields ) > 256 ) {
-			throw new \RuntimeException( "Table {$table} exceeds the limit of 256 columns." );
+			fail_export( sprintf(
+				/* translators: %s: Database table name. */
+				__( 'Table %s exceeds the limit of 256 columns.', 'migrate-to-monpress' ),
+				$table
+			) );
 		}
 		foreach ( $fields as $field ) {
 			self::identifier( $field['Field'] );
@@ -76,7 +84,11 @@ final class Database {
 				|| ( preg_match( '/^(?:decimal|numeric)\((\d+),/', $type, $precision ) && (int) $precision[1] > 15 )
 				|| ( null !== $field['Default'] && ( strlen( $field['Default'] ) > 8192 || false !== strpos( $field['Default'], "\0" ) ) )
 				|| ! in_array( strtolower( $field['Extra'] ), array( '', 'auto_increment' ), true ) ) {
-				throw new \RuntimeException( "Unsupported type, generated column or default at {$table}.{$field['Field']}. Review the plugin schema before moving." );
+				fail_export( sprintf(
+					/* translators: 1: Database table name. 2: Database column name. */
+					__( 'Unsupported type, generated column or default at %1$s.%2$s. Review the plugin schema before moving.', 'migrate-to-monpress' ),
+					$table, $field['Field']
+				) );
 			}
 			$columns[] = array(
 				'name' => $field['Field'], 'type' => $type, 'nullable' => 'YES' === $field['Null'],
@@ -93,7 +105,11 @@ final class Database {
 			$unique = '0' === (string) $row['Non_unique'];
 			if ( 'BTREE' !== $row['Index_type'] || empty( $row['Column_name'] ) || 'D' === $row['Collation']
 				|| ( $unique && null !== $row['Sub_part'] ) || 'NO' === ( $row['Visible'] ?? '' ) || 'YES' === ( $row['Ignored'] ?? '' ) ) {
-				throw new \RuntimeException( "The {$table}.{$name} index requires a MySQL-specific feature. Review it before migrating." );
+				fail_export( sprintf(
+					/* translators: 1: Database table name. 2: Database index name. */
+					__( 'The %1$s.%2$s index requires a MySQL-specific feature. Review it before migrating.', 'migrate-to-monpress' ),
+					$table, $name
+				) );
 			}
 			self::identifier( $name );
 			if ( ! isset( $indexes[ $name ] ) ) {
@@ -104,11 +120,19 @@ final class Database {
 			$indexes[ $name ]['lengths'][ $i ] = null === $row['Sub_part'] ? null : (int) $row['Sub_part'];
 		}
 		if ( count( $indexes ) > 64 ) {
-			throw new \RuntimeException( "Table {$table} exceeds the limit of 64 indexes." );
+			fail_export( sprintf(
+				/* translators: %s: Database table name. */
+				__( 'Table %s exceeds the limit of 64 indexes.', 'migrate-to-monpress' ),
+				$table
+			) );
 		}
 		foreach ( $indexes as &$index ) {
 			if ( count( $index['columns'] ) > 16 ) {
-				throw new \RuntimeException( "Index {$table}.{$index['name']} exceeds the limit of 16 columns." );
+				fail_export( sprintf(
+					/* translators: 1: Database table name. 2: Database index name. */
+					__( 'Index %1$s.%2$s exceeds the limit of 16 columns.', 'migrate-to-monpress' ),
+					$table, $index['name']
+				) );
 			}
 			ksort( $index['columns'] );
 			ksort( $index['lengths'] );
@@ -132,7 +156,7 @@ final class Database {
 				// Only this core array is interpreted; never instantiate plugin objects.
 				$plugins = unserialize( $row['option_value'], array( 'allowed_classes' => false ) );
 				if ( ! is_array( $plugins ) || count( array_filter( $plugins, 'is_string' ) ) !== count( $plugins ) ) {
-					throw new \RuntimeException( 'The active plugin list is invalid.' );
+					fail_export( __( 'The active plugin list is invalid.', 'migrate-to-monpress' ) );
 				}
 				$row['option_value'] = serialize( array_values( array_diff( $plugins, array( plugin_basename( __DIR__ . '/migrate-to-monpress.php' ) ) ) ) );
 			}
@@ -144,12 +168,20 @@ final class Database {
 		$table = $status['Name'];
 		$quoted = self::identifier( $table );
 		if ( 'InnoDB' !== $status['Engine'] || ! empty( $status['Create_options'] ) && false !== stripos( $status['Create_options'], 'partitioned' ) ) {
-			throw new \RuntimeException( "Table {$table} is a view, partitioned or uses a nontransactional engine. A consistent portable snapshot needs ordinary InnoDB tables." );
+			fail_export( sprintf(
+				/* translators: %s: Database table name. */
+				__( 'Table %s is a view, partitioned or uses a nontransactional engine. A consistent portable snapshot needs ordinary InnoDB tables.', 'migrate-to-monpress' ),
+				$table
+			) );
 		}
 		$name = $this->literal( $table );
 		$constraints = $this->rows( "SELECT CONSTRAINT_NAME FROM information_schema.TABLE_CONSTRAINTS WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME={$name} AND CONSTRAINT_TYPE IN ('FOREIGN KEY','CHECK') LIMIT 1" );
 		if ( $constraints || $this->rows( "SHOW TRIGGERS WHERE `Table`={$name}" ) ) {
-			throw new \RuntimeException( "Table {$table} has constraints or triggers that require a plugin-specific migration." );
+			fail_export( sprintf(
+				/* translators: %s: Database table name. */
+				__( 'Table %s has constraints or triggers that require a plugin-specific migration.', 'migrate-to-monpress' ),
+				$table
+			) );
 		}
 		$columns = $this->fields( $table );
 		$indexes = $this->indexes( $table );
@@ -181,7 +213,11 @@ final class Database {
 				$result->free();
 			}
 			if ( (string) $expected !== (string) $read ) {
-				throw new \RuntimeException( "Database rows changed or could not be read completely for {$table}. Pause edits and try again." );
+				fail_export( sprintf(
+					/* translators: %s: Database table name. */
+					__( 'Database rows changed or could not be read completely for %s. Pause edits and try again.', 'migrate-to-monpress' ),
+					$table
+				) );
 			}
 		} );
 		return array( 'name' => $table, 'columns' => $columns, 'indexes' => $indexes, 'rowsFile' => $path,
@@ -198,12 +234,12 @@ final class Database {
 			$prefix = $this->literal( $this->prefix );
 			$status = $this->rows( "SHOW TABLE STATUS WHERE LEFT(Name, {$length})={$prefix}" );
 			if ( ! $status || count( $status ) > 256 ) {
-				throw new \RuntimeException( 'A migration package supports between 1 and 256 WordPress tables.' );
+				fail_export( __( 'A migration package supports between 1 and 256 WordPress tables.', 'migrate-to-monpress' ) );
 			}
 			$names = array_column( $status, 'Name' );
 			foreach ( $names as $name ) {
 				if ( $name !== $this->prefix . 'options' && substr( $name, -7 ) === 'options' && in_array( substr( $name, 0, -7 ) . 'posts', $names, true ) ) {
-					throw new \RuntimeException( 'A second WordPress installation shares this table prefix. Isolate the source database before exporting.' );
+					fail_export( __( 'A second WordPress installation shares this table prefix. Isolate the source database before exporting.', 'migrate-to-monpress' ) );
 				}
 			}
 			foreach ( $status as $info ) {
