@@ -61,6 +61,8 @@ package.write_bytes(response.read())
 with zipfile.ZipFile(package) as archive:
     manifest = json.loads(archive.read("migration.json"))
     assert manifest["source"]["tablePrefix"] == "dx_"
+    for config in (".stylelintrc.json", ".stylelintrc-css.json", ".stylelintignore"):
+        assert f"wp-content/themes/migration-journal/{config}" not in archive.namelist()
     for item in manifest["files"]:
         data = archive.read(item["path"])
         assert len(data) == item["size"] and hashlib.sha256(data).hexdigest() == item["sha256"]

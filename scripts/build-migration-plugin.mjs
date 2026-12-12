@@ -6,7 +6,7 @@ import { zipSync } from 'fflate'
 const plugin = 'migrate-to-monpress'
 const root = new URL('../', import.meta.url)
 const files = {}
-for (const name of ['migrate-to-monpress.php', 'database.php', 'snapshot.php']) {
+for (const name of ['migrate-to-monpress.php', 'database.php', 'snapshot.php', 'readme.txt']) {
   files[`${plugin}/${name}`] = await readFile(new URL(`migration-plugin/${plugin}/${name}`, root))
 }
 files[`${plugin}/LICENSE`] = await readFile(new URL('LICENSE', root))

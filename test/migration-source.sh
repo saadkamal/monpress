@@ -31,16 +31,16 @@ python3 -c 'import hashlib,sys; assert hashlib.sha1(open("wordpress.zip","rb").r
 unzip -q wordpress.zip
 node "$repo/scripts/build-migration-plugin.mjs" "$work/plugin.zip" >/dev/null
 unzip -q plugin.zip -d wordpress/wp-content/plugins
+cp "$repo/test/migration-source/wp-config.php" wordpress/
+php "$repo/test/migration-source/seed.php" "$work/wordpress"
 mkdir -p "$work/wordpress/public-temp"
 php -d "sys_temp_dir=$work/wordpress/public-temp" -r '
-  define("ABSPATH", $argv[1]); define("WP_CONTENT_DIR", ABSPATH . "/wp-content");
-  require WP_CONTENT_DIR . "/plugins/migrate-to-monpress/snapshot.php";
+  require $argv[1] . "/wp-load.php";
+  require_once WP_PLUGIN_DIR . "/migrate-to-monpress/snapshot.php";
   try { new MonPress\Migration\Package(); }
   catch (RuntimeException $e) { if (strpos($e->getMessage(), "outside the web root") !== false) exit(0); }
   exit(1);
 ' "$work/wordpress"
-cp "$repo/test/migration-source/wp-config.php" wordpress/
-php "$repo/test/migration-source/seed.php" "$work/wordpress"
 php -d sendmail_path=/usr/bin/false -S "${MONPRESS_SOURCE_ADDRESS#http://}" -t wordpress > server.log 2>&1 &
 server=$!
 for attempt in $(seq 1 50); do
@@ -58,4 +58,9 @@ mysql "${mysql_options[@]}" "$MONPRESS_SOURCE_DB" -e 'DROP TRIGGER check_label'
 mysql "${mysql_options[@]}" "$MONPRESS_SOURCE_DB" -e 'CREATE TABLE dx_computed (moment datetime DEFAULT CURRENT_TIMESTAMP)'
 python3 "$repo/test/migration-source/download.py" --expect-failure 'default'
 mysql "${mysql_options[@]}" "$MONPRESS_SOURCE_DB" -e 'DROP TABLE dx_computed'
+# Older bundled themes include Stylelint files. Other dotfiles still require review.
+theme_fixture="$work/wordpress/wp-content/themes/migration-journal"
+touch "$theme_fixture/.stylelintrc.json" "$theme_fixture/.stylelintrc-css.json" "$theme_fixture/.stylelintignore" "$theme_fixture/.private-data"
+python3 "$repo/test/migration-source/download.py" --expect-failure 'migration-journal/.private-data'
+rm "$theme_fixture/.private-data"
 python3 "$repo/test/migration-source/download.py" "$output"

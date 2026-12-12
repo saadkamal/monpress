@@ -41,6 +41,12 @@ The `changelog` branch is generated. To revise a published note, copy its line i
 
 To publish a version, open a PR that copies the tested entries from the current GitHub changelog into a new `## X.Y.Z - YYYY-MM-DD` section in the source on `main`. Move any matching curated lines out of **Unreleased** and leave the remaining entries there. After the PR merges, tag the tested commit on `main` as `vX.Y.Z` and push the tag. The release workflow publishes that section as the GitHub Release notes. Ordinary PR merges update **Unreleased**.
 
+## Release the migration plugin
+
+The WordPress plugin lives in [migration-plugin/migrate-to-monpress](migration-plugin/migrate-to-monpress) and has its own version. Update the PHP `Version` header, the `Stable tag` and changelog in `readme.txt` together. Build the installable ZIP with `npm ci --ignore-scripts` and `npm run migration-plugin`. Run [Plugin Check](https://wordpress.org/plugins/plugin-check/) against the built plugin on a disposable WordPress site and verify an export through **Tools → Migrate to MonPress**.
+
+For the first directory review, submit `dist/migrate-to-monpress.zip` through the [WordPress.org submission form](https://wordpress.org/plugins/developers/add/). After approval, publish the reviewed plugin files to the assigned [WordPress.org SVN repository](https://developer.wordpress.org/plugins/wordpress-org/how-to-use-subversion/) and tag that version. The ZIP contains the exporter itself. Site migration packages contain private data and must never be submitted.
+
 ## Maintain WordPress and PHP updates
 
 The daily **Check upstream WordPress and PHP releases** workflow compares the [stable feed](updates/stable.json) with [WordPress.org’s stable versions](https://api.wordpress.org/core/stable-check/1.0/) and the PHP.net release for our supported PHP series. A failed run reports a version difference or an upstream lookup error. To check locally, run `node scripts/check-upstream.ts`. Review a new major or minor PHP series separately for extension and runtime compatibility.
