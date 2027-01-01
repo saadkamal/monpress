@@ -18,9 +18,9 @@
     "export-site": "node --env-file=.dev.vars scripts/export.ts"
   },
   "dependencies": {
-    "@php-wasm/universal": "3.1.68",
-    "@php-wasm/web-8-3": "3.1.68",
-    "@wp-playground/wordpress": "3.1.68",
+    "@php-wasm/universal": "3.1.73",
+    "@php-wasm/web-8-3": "3.1.73",
+    "@wp-playground/wordpress": "3.1.73",
     "fflate": "0.8.4"
   },
   "devDependencies": {
